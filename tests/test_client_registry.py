@@ -1,17 +1,17 @@
-"""Tests for client registry backends."""
+"""Tests for the read-only legacy client registry (DPE-1635)."""
 
 import json
-from dataclasses import asdict
 
 import pytest
 
 pytest.importorskip("redis")
 
 from synapse_mcp.oauth.client_registry import (
+    LEGACY_REDIS_NAMESPACE,
     ClientRegistration,
-    FileClientRegistry,
-    RedisClientRegistry,
-    create_client_registry,
+    FileLegacyClientRegistry,
+    RedisLegacyClientRegistry,
+    create_legacy_client_registry,
 )
 
 
@@ -19,76 +19,92 @@ class FakeRedis:
     def __init__(self):
         self.data: dict[str, dict[str, str]] = {}
 
-    def hgetall(self, key: str):
-        return self.data.get(key, {}).copy()
+    def hkeys(self, key: str):
+        return list(self.data.get(key, {}).keys())
 
-    def hset(self, key: str, field: str, value: str):
-        self.data.setdefault(key, {})[field] = value
-
-    def hdel(self, key: str, field: str):
-        if key in self.data:
-            self.data[key].pop(field, None)
+    def hget(self, key: str, field: str):
+        return self.data.get(key, {}).get(field)
 
 
 @pytest.fixture
 def fake_redis(monkeypatch):
     instance = FakeRedis()
 
-    def _from_url(url: str, decode_responses: bool = False):  # noqa: D401 - matches redis signature
+    def _from_url(url: str, decode_responses: bool = False):
         return instance
 
     monkeypatch.setattr("synapse_mcp.oauth.client_registry.redis.Redis.from_url", _from_url)
     return instance
 
 
-def make_registration(idx: int) -> ClientRegistration:
-    return ClientRegistration(
-        client_id=f"client-{idx}",
-        client_secret=None,
-        redirect_uris=["https://claude.ai/api/mcp/auth_callback"],
-        grant_types=["authorization_code"],
-    )
+def _record(client_id: str) -> dict:
+    return {
+        "client_id": client_id,
+        "client_secret": None,
+        "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+        "grant_types": ["authorization_code", "refresh_token"],
+    }
 
 
-def test_redis_registry_round_trip(fake_redis):
+def test_auto_backend_uses_redis_when_redis_url_set(fake_redis):
+    registry = create_legacy_client_registry({"REDIS_URL": "redis://localhost/0"})
+    assert isinstance(registry, RedisLegacyClientRegistry)
+
+
+def test_explicit_redis_backend_uses_registry_specific_url(fake_redis):
     env = {
         "SYNAPSE_MCP_CLIENT_REGISTRY_BACKEND": "redis",
-        "SYNAPSE_MCP_CLIENT_REGISTRY_REDIS_URL": "redis://localhost/0",
+        "SYNAPSE_MCP_CLIENT_REGISTRY_REDIS_URL": "redis://other/0",
     }
-
-    registry = create_client_registry(env)
-    assert isinstance(registry, RedisClientRegistry)
-
-    registration = make_registration(1)
-    registry.save(registration)
-
-    loaded = registry.load_all()
-    assert len(loaded) == 1
-    assert loaded[0] == registration
-
-    registry.remove(registration.client_id)
-    assert registry.load_all() == []
+    assert isinstance(create_legacy_client_registry(env), RedisLegacyClientRegistry)
 
 
-def test_create_registry_prefers_redis_when_auto(fake_redis):
-    env = {"REDIS_URL": "redis://example/0"}
-    registry = create_client_registry(env)
-    assert isinstance(registry, RedisClientRegistry)
-
-
-def test_file_registry_resolves_path(tmp_path, monkeypatch):
+def test_file_backend_without_redis(tmp_path):
     path = tmp_path / "client_registry.json"
-    env = {
-        "SYNAPSE_MCP_CLIENT_REGISTRY_BACKEND": "file",
-        "SYNAPSE_MCP_CLIENT_REGISTRY_PATH": str(path),
+    registry = create_legacy_client_registry({"SYNAPSE_MCP_CLIENT_REGISTRY_PATH": str(path)})
+    assert isinstance(registry, FileLegacyClientRegistry)
+
+
+def test_state_dir_sets_default_file_location(tmp_path):
+    path = tmp_path / "client_registry.json"
+    path.write_text(json.dumps({"c1": _record("c1")}))
+    registry = create_legacy_client_registry({"SYNAPSE_MCP_STATE_DIR": str(tmp_path)})
+    assert registry.list_client_ids() == ["c1"]
+
+
+def test_redis_registry_reads_records(fake_redis):
+    fake_redis.data[LEGACY_REDIS_NAMESPACE] = {
+        "b": json.dumps(_record("b")),
+        "a": json.dumps(_record("a")),
     }
+    registry = RedisLegacyClientRegistry("redis://localhost/0")
 
-    registry = create_client_registry(env)
-    assert isinstance(registry, FileClientRegistry)
+    assert registry.list_client_ids() == ["a", "b"]
+    loaded = registry.load_one("a")
+    assert isinstance(loaded, ClientRegistration)
+    assert loaded.client_id == "a"
+    assert loaded.grant_types == ["authorization_code", "refresh_token"]
+    assert registry.load_one("missing") is None
 
-    registration = make_registration(2)
-    registry.save(registration)
 
-    contents = json.loads(path.read_text())
-    assert registration.client_id in contents
-    assert contents[registration.client_id] == asdict(registration)
+def test_file_registry_reads_records(tmp_path):
+    path = tmp_path / "client_registry.json"
+    path.write_text(json.dumps({"x": _record("x")}))
+    registry = FileLegacyClientRegistry(path)
+
+    assert registry.list_client_ids() == ["x"]
+    assert registry.load_one("x").client_id == "x"
+    assert registry.load_one("y") is None
+
+
+def test_file_registry_missing_file_is_empty(tmp_path):
+    registry = FileLegacyClientRegistry(tmp_path / "absent.json")
+    assert registry.list_client_ids() == []
+    assert registry.load_one("anything") is None
+
+
+def test_registry_is_read_only():
+    """The legacy registry must not expose any write path."""
+    for cls in (FileLegacyClientRegistry, RedisLegacyClientRegistry):
+        assert not hasattr(cls, "save")
+        assert not hasattr(cls, "remove")

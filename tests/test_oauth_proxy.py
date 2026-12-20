@@ -1,14 +1,17 @@
-"""Tests for the OAuth proxy with persistent client registry."""
+"""Tests for the Synapse OAuth proxy (FastMCP client_storage + legacy read-only fallback)."""
 
-import json
+import importlib
+import logging
 from types import SimpleNamespace
 
 import pytest
 from fastmcp.server.auth import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import OAuthClientInformationFull
+from key_value.aio.stores.memory import MemoryStore
 from starlette.responses import RedirectResponse
 
 import synapse_mcp.connection_auth as connection_auth
+from synapse_mcp.oauth.client_registry import ClientRegistration
 from synapse_mcp.oauth.proxy import SessionAwareOAuthProxy
 
 
@@ -20,27 +23,25 @@ def anyio_backend():
     return "asyncio"
 
 
-class FakeRegistry:
-    def __init__(self):
-        self.records = {}
+class FakeLegacyRegistry:
+    """Read-only stand-in for the legacy client registry."""
 
-    def load_all(self):
-        return list(self.records.values())
+    def __init__(self, records=None):
+        self.records = dict(records or {})
+        self.lookups = []
+
+    def list_client_ids(self):
+        return sorted(self.records)
 
     def load_one(self, client_id):
+        self.lookups.append(client_id)
         return self.records.get(client_id)
 
-    def save(self, registration):
-        self.records[registration.client_id] = registration
 
-    def remove(self, client_id):
-        self.records.pop(client_id, None)
-
-
-def build_proxy(monkeypatch, registry: FakeRegistry | None = None, token_verifier=None):
-    if registry is not None:
-        monkeypatch.setattr(
-            "synapse_mcp.oauth.proxy.create_client_registry", lambda *_, **__: registry)
+def build_proxy(monkeypatch, legacy: FakeLegacyRegistry | None = None, storage=None, token_verifier=None):
+    legacy = legacy if legacy is not None else FakeLegacyRegistry()
+    monkeypatch.setattr(
+        "synapse_mcp.oauth.proxy.create_legacy_client_registry", lambda *_, **__: legacy)
     if token_verifier is None:
         token_verifier = SimpleNamespace(required_scopes=[])
     return SessionAwareOAuthProxy(
@@ -51,12 +52,13 @@ def build_proxy(monkeypatch, registry: FakeRegistry | None = None, token_verifie
         redirect_path="/oauth/callback",
         token_verifier=token_verifier,
         base_url="http://localhost",
+        client_storage=storage if storage is not None else MemoryStore(),
     )
 
 
 @pytest.mark.anyio
 async def test_handle_callback_sanitizes_none_state(monkeypatch):
-    proxy = build_proxy(monkeypatch, FakeRegistry())
+    proxy = build_proxy(monkeypatch)
 
     async def fake_handle(self, request, *args, **kwargs):
         return RedirectResponse("http://app/callback?code=new-token&state=None")
@@ -76,7 +78,7 @@ async def test_handle_callback_sanitizes_none_state(monkeypatch):
 
 @pytest.mark.anyio
 async def test_handle_callback_preserves_valid_state(monkeypatch):
-    proxy = build_proxy(monkeypatch, FakeRegistry())
+    proxy = build_proxy(monkeypatch)
 
     async def fake_handle(self, request, *args, **kwargs):
         return RedirectResponse("http://app/callback?code=token&state=valid123")
@@ -88,47 +90,6 @@ async def test_handle_callback_preserves_valid_state(monkeypatch):
     response = await proxy._handle_idp_callback(request)
 
     assert response.headers["location"].endswith("state=valid123")
-
-
-@pytest.mark.anyio
-async def test_client_registry_persists_across_instances(monkeypatch, tmp_path):
-    registry_path = tmp_path / "clients.json"
-    monkeypatch.setenv("SYNAPSE_MCP_CLIENT_REGISTRY_PATH", str(registry_path))
-
-    proxy = build_proxy(monkeypatch)
-
-    client_info = OAuthClientInformationFull(
-        client_id="client-xyz",
-        client_secret="secret",
-        redirect_uris=["http://127.0.0.1:5000/callback"],
-        grant_types=["authorization_code"],
-    )
-
-    await proxy.register_client(client_info)
-
-    saved = json.loads(registry_path.read_text())
-    assert "client-xyz" in saved
-
-    new_proxy = build_proxy(monkeypatch)
-
-    assert await new_proxy.get_client("client-xyz") is not None
-
-
-@pytest.mark.anyio
-async def test_static_clients_loaded_from_env(monkeypatch):
-    payload = json.dumps(
-        [
-            {
-                "client_id": "static-client",
-                "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
-            }
-        ]
-    )
-    monkeypatch.setenv("SYNAPSE_MCP_STATIC_CLIENTS", payload)
-
-    proxy = build_proxy(monkeypatch, FakeRegistry())
-
-    assert await proxy.get_client("static-client") is not None
 
 
 @pytest.mark.anyio
@@ -178,25 +139,102 @@ async def test_connection_auth_with_oauth_token(monkeypatch):
     assert client.logged_in == token
 
 
-@pytest.mark.anyio
-async def test_get_client_falls_back_to_registry(monkeypatch):
-    """A fresh proxy (empty _client_store) should resolve clients
-    that exist only in the persistent registry — simulates a
-    container restart where the DiskStore is wiped but Redis persists."""
-    from synapse_mcp.oauth.client_registry import ClientRegistration
-
-    registry = FakeRegistry()
-    registry.records["persisted-client"] = ClientRegistration(
-        client_id="persisted-client",
-        client_secret=None,
+def _client_info(client_id="client-xyz", grants=("authorization_code",)):
+    return OAuthClientInformationFull(
+        client_id=client_id,
         redirect_uris=["http://127.0.0.1:5000/callback"],
-        grant_types=["authorization_code", "refresh_token"],
+        grant_types=list(grants),
+        token_endpoint_auth_method="none",
     )
 
-    proxy = build_proxy(monkeypatch, registry)
 
-    result = await proxy.get_client("persisted-client")
-    assert result is not None
-    assert result.client_id == "persisted-client"
+@pytest.mark.anyio
+async def test_register_client_normalises_grants_and_uses_client_storage(monkeypatch):
+    storage = MemoryStore()
+    legacy = FakeLegacyRegistry()
+    proxy = build_proxy(monkeypatch, legacy=legacy, storage=storage)
 
-    assert await proxy.get_client("nonexistent") is None
+    await proxy.register_client(_client_info())
+
+    stored = await storage.get(key="client-xyz", collection="mcp-oauth-proxy-clients")
+    assert stored is not None
+    assert set(stored["grant_types"]) == {"authorization_code", "refresh_token"}
+    # No write path to the legacy registry exists any more.
+    assert legacy.records == {}
+
+
+@pytest.mark.anyio
+async def test_registered_client_survives_restart_via_shared_storage(monkeypatch):
+    """Simulates a container restart: new proxy, same Redis-backed storage."""
+    storage = MemoryStore()
+    await build_proxy(monkeypatch, storage=storage).register_client(_client_info())
+
+    legacy = FakeLegacyRegistry()
+    restarted = build_proxy(monkeypatch, legacy=legacy, storage=storage)
+
+    client = await restarted.get_client("client-xyz")
+    assert client is not None
+    assert client.client_id == "client-xyz"
+    assert legacy.lookups == []  # FastMCP hit; legacy registry not consulted
+
+
+@pytest.mark.anyio
+async def test_get_client_falls_back_to_legacy_registry_with_warning(monkeypatch, caplog):
+    legacy = FakeLegacyRegistry({
+        "legacy-client": ClientRegistration(
+            client_id="legacy-client",
+            client_secret=None,
+            redirect_uris=["http://127.0.0.1:5000/callback"],
+            grant_types=["authorization_code", "refresh_token"],
+        )
+    })
+    proxy = build_proxy(monkeypatch, legacy=legacy)
+
+    with caplog.at_level(logging.INFO, logger="synapse_mcp.oauth"):
+        client = await proxy.get_client("legacy-client")
+
+    assert client is not None
+    assert client.client_id == "legacy-client"
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("legacy client registry" in r.getMessage() for r in warnings)
+
+
+@pytest.mark.anyio
+async def test_get_client_unknown_returns_none_and_logs_info(monkeypatch, caplog):
+    proxy = build_proxy(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="synapse_mcp.oauth"):
+        assert await proxy.get_client("nonexistent") is None
+
+    assert any(
+        r.levelno == logging.INFO and "must re-register" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.anyio
+async def test_upstream_client_id_resolves_without_registration(monkeypatch):
+    """claude.ai-style clients that skip DCR are handled by FastMCP itself."""
+    legacy = FakeLegacyRegistry()
+    proxy = build_proxy(monkeypatch, legacy=legacy)
+
+    client = await proxy.get_client("client")  # == upstream_client_id
+
+    assert client is not None
+    assert legacy.lookups == []
+
+
+@pytest.mark.anyio
+async def test_static_clients_env_is_ignored(monkeypatch):
+    monkeypatch.setenv(
+        "SYNAPSE_MCP_STATIC_CLIENTS",
+        '[{"client_id": "static-client", "redirect_uris": ["https://example.org/cb"]}]',
+    )
+    proxy = build_proxy(monkeypatch)
+
+    assert await proxy.get_client("static-client") is None
+
+
+def test_session_storage_package_removed():
+    with pytest.raises(ImportError):
+        importlib.import_module("synapse_mcp.session_storage")
