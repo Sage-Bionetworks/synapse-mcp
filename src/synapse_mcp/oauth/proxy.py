@@ -27,8 +27,9 @@ _LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"'
 
 # Wording pending governance sign-off (DPE-1901).
 DATA_USE_NOTICE_HTML = f"""
-        <div class="info-box" role="note" style="text-align:left">
-            <p><strong>Before you continue</strong></p>
+        <div class="info-box" role="note" style="text-align:left;
+        background:#fff7ed;border:1px solid #f97316;color:#7c2d12">
+            <p><strong style="color:#c2410c">Before you continue</strong></p>
             <ul style="margin:8px 0 0 20px">
                 <li>If you are not on an enterprise AI plan, turn off model
                 training in your AI tool's settings first.</li>
