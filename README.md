@@ -122,9 +122,12 @@ Resources provide ready-to-present context that clients can pull without extra p
 - ✅ Use with enterprise AI deployments with data residency guarantees
 - ✅ Use with local/self-hosted AI models
 - ✅ Leverage responsible AI use training if provided
-- ❌ Avoid use with consumer AI services that may store or train on your data
+- ⚠️ If you are not on an enterprise AI plan, turn off model training in your AI tool's settings first
+- ❌ Do not use a consumer AI plan with controlled-access data ([Synapse governance](https://docs.synapse.org/synapse-docs/synapse-governance))
 
-**You are responsible for ensuring your usage complies with the [Synapse Terms of Service](https://www.synapse.org/TrustCenter:TermsOfService).**
+**The assistant can create, change, share or delete things in Synapse on your behalf.** The remote server shows this notice on its sign-in page, and you must tick a box to confirm you've read it before you can continue.
+
+**You are responsible for ensuring your usage complies with the [Synapse governance policies](https://docs.synapse.org/synapse-docs/synapse-governance) and the [Synapse Terms of Service](https://www.synapse.org/TrustCenter:TermsOfService).**
 
 ## Getting Started
 

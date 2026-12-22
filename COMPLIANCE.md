@@ -16,9 +16,20 @@ When you use this server with external, cloud-based AI models:
 - Self-hosted or local AI models (e.g., Ollama, LM Studio)
 - Environments where you control data retention and the data is not redistributed
 
-❌ **Use with caution:**
-- Consumer cloud AI services (Claude, ChatGPT, Gemini, etc.) that may store conversations
-- Any service without explicit guarantees that your data will not be retained or redistributed
+⚠️ **Only with model training turned off:**
+- Consumer cloud AI plans (Claude, ChatGPT, Gemini, etc.). Turn off model training in the AI tool's settings before you connect. This doesn't stop the provider from storing conversations.
+
+❌ **Do not use:**
+- A consumer AI plan with controlled-access data (see [Synapse governance](https://docs.synapse.org/synapse-docs/synapse-governance))
+- Any service without explicit guarantees that your data will not be retained or redistributed, for data your governance obligations protect
+
+### Write access
+
+The assistant can create, change, share or delete things in Synapse on your behalf.
+
+### Sign-in notice
+
+The remote (OAuth) server shows this notice on its sign-in page, above Allow / Deny. Allow works only after you tick "I've read the notice above, the Synapse governance policies and the Terms of Service, and will follow them." Deny works without ticking. Local installs that use a personal access token skip this page.
 
 ### Your Responsibility
 
