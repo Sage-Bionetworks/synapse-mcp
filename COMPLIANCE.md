@@ -20,12 +20,12 @@ When you use this server with external, cloud-based AI models:
 - Consumer cloud AI plans (Claude, ChatGPT, Gemini, etc.). Turn off model training in the AI tool's settings before you connect. This doesn't stop the provider from storing conversations.
 
 ❌ **Do not use:**
-- A consumer AI plan with controlled-access data (see [Synapse governance](https://docs.synapse.org/synapse-docs/synapse-governance))
+- A consumer AI plan with controlled-access data or metadata (see [Synapse data access types](https://docs.synapse.org/synapse-docs/data-access-types))
 - Any service without explicit guarantees that your data will not be retained or redistributed, for data your governance obligations protect
 
 ### Write access
 
-The assistant can create, change, share or delete things in Synapse on your behalf.
+The assistant may be able to create, change, share or delete things in Synapse on your behalf.
 
 ### Sign-in notice
 

@@ -21,6 +21,7 @@ logger = logging.getLogger("synapse_mcp.oauth")
 
 
 GOVERNANCE_URL = "https://docs.synapse.org/synapse-docs/synapse-governance"
+DATA_ACCESS_TYPES_URL = "https://docs.synapse.org/synapse-docs/data-access-types"
 TERMS_URL = "https://www.synapse.org/TrustCenter:TermsOfService"
 _LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"'
 
@@ -31,10 +32,12 @@ DATA_USE_NOTICE_HTML = f"""
             <ul style="margin:8px 0 0 20px">
                 <li>If you are not on an enterprise AI plan, turn off model
                 training in your AI tool's settings first.</li>
-                <li>Do not use a consumer AI plan with controlled-access data.
-                <a href="{GOVERNANCE_URL}" {_LINK_ATTRS}>Synapse governance</a></li>
-                <li>The assistant can create, change, share or delete things in
-                Synapse on your behalf.</li>
+                <li>Do not use a consumer AI plan with controlled-access data
+                or metadata.
+                <a href="{DATA_ACCESS_TYPES_URL}" {_LINK_ATTRS}>Synapse data
+                access types</a></li>
+                <li>The assistant may be able to create, change, share or delete
+                things in Synapse on your behalf.</li>
             </ul>
         </div>
 """

@@ -10,7 +10,12 @@ import pytest
 from fastmcp import FastMCP
 from starlette.testclient import TestClient
 
-from synapse_mcp.oauth.proxy import GOVERNANCE_URL, TERMS_URL, SessionAwareOAuthProxy
+from synapse_mcp.oauth.proxy import (
+    DATA_ACCESS_TYPES_URL,
+    GOVERNANCE_URL,
+    TERMS_URL,
+    SessionAwareOAuthProxy,
+)
 
 pytestmark = pytest.mark.anyio("asyncio")
 
@@ -71,7 +76,9 @@ def submit(consent, **fields):
 def test_notice_and_checkbox_are_shown(consent):
     page = consent[2]
     form = page[page.index('<form id="consentForm"'):page.index("</form>")]
-    assert page.index("Before you continue") < page.index('<form id="consentForm"')
+    notice = page[page.index("Before you continue"):page.index('<form id="consentForm"')]
+    assert "controlled-access data or metadata" in " ".join(notice.split())
+    assert f'href="{DATA_ACCESS_TYPES_URL}"' in notice
     assert re.search(r'name="ai_policy_ack"[^>]*required', form)
     assert re.search(r'value="deny" formnovalidate', form)
     assert f'href="{GOVERNANCE_URL}"' in form
