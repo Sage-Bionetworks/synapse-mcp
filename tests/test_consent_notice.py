@@ -4,6 +4,7 @@ import base64
 import hashlib
 import re
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 from fastmcp import FastMCP
@@ -85,7 +86,9 @@ def test_approve_after_acknowledgement_goes_to_sign_in(consent):
     submit(consent, action="approve")  # a refused attempt can be retried
     response = submit(consent, action="approve", ai_policy_ack="yes")
     assert response.status_code == 302
-    assert response.headers["location"].startswith("https://signin.example.org")
+    location = urlparse(response.headers["location"])
+    assert location.scheme == "https"
+    assert location.hostname == "signin.example.org"
 
 
 def test_deny_does_not_need_acknowledgement(consent):
