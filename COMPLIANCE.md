@@ -21,7 +21,7 @@ When you use this server with external, cloud-based AI models:
 
 ❌ **Do not use:**
 - A consumer AI plan with controlled-access data or metadata (see [Synapse data access types](https://docs.synapse.org/synapse-docs/data-access-types))
-- Any service without explicit guarantees that your data will not be retained or redistributed, for data your governance obligations protect
+- Any service without explicit guarantees that your controlled access data will not be retained or redistributed
 
 ### Write access
 
