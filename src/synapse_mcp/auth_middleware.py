@@ -37,7 +37,9 @@ import logging
 import os
 from typing import Any, Optional
 
+from fastmcp.server.auth import restrict_tag
 from fastmcp.server.middleware import Middleware, MiddlewareContext
+from fastmcp.server.middleware.authorization import AuthMiddleware
 try:
     from fastmcp.server.dependencies import get_http_request
 except ImportError:
@@ -46,9 +48,26 @@ except ImportError:
 
 from starlette.exceptions import HTTPException
 
+from .services.tool_service import MUTATION_TAG, WRITE_SCOPE
 from .utils import mask_identifier, mask_token
 
 logger = logging.getLogger("synapse_mcp.auth_middleware")
+
+
+def write_scope_middleware() -> AuthMiddleware:
+    """Hide and block write/destructive tools unless the token has ``modify``.
+
+    Every tool ``@service_tool`` registers with ``operation="write"`` or
+    ``"destructive"`` carries the ``mutation`` tag. For a token without the
+    ``modify`` scope this middleware drops those tools from ``tools/list``
+    and rejects ``tools/call`` on them, so a client signed in with only
+    ``openid view`` sees just the read tools.
+
+    OAuth mode only: a request with no token is treated as unauthorized, so
+    installing this in PAT-over-HTTP mode would hide every write tool. FastMCP
+    skips the check on the STDIO transport.
+    """
+    return AuthMiddleware(auth=restrict_tag(MUTATION_TAG, scopes=[WRITE_SCOPE]))
 
 
 class AuthenticationError(HTTPException):
@@ -400,4 +419,4 @@ class PATAuthMiddleware(Middleware):
                 "FastMCP context does not expose set_state; unable to inject PAT")
 
 
-__all__ = ["OAuthTokenMiddleware", "PATAuthMiddleware"]
+__all__ = ["OAuthTokenMiddleware", "PATAuthMiddleware", "write_scope_middleware"]

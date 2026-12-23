@@ -27,18 +27,18 @@ Every tool is declared via `@service_tool` (from `synapse_mcp.services`), never 
 
 - Tool name must start with one of: `get_` `list_` `search_` `create_` `update_` `delete_` `submit_` `check_` `validate_` `register_` — decorator raises `ValueError` at import otherwise.
 - First sentence of `description=` must name the concrete Synapse object passed as `synapse_object=` (head-noun matched, plural allowed) — because LLMs pick tools by reading that sentence first, and a typo'd object name makes selection accuracy drop.
-- Synonyms live in `synonyms=(...)`; siblings live in `siblings=(...)`. Never embed them in prose — because the `Related terms:` / `Distinct from:` lines the decorator renders keep the primary description scannable for humans while still feeding the BM25 index.
+- Synonyms live in `synonyms=(...)`; siblings live in `siblings=(...)`. Never embed them in prose — because the `Related terms:` / `Distinct from:` lines the decorator renders keep the primary description scannable for humans while still feeding the BM25 eval and client-side tool search.
 - Tool function bodies stay thin: validate ID with `validate_synapse_id(...)`, delegate to a service-class method, return — because business logic lives in `services/` under `@error_boundary`. Any logic that escapes the tool wrapper becomes a 500 to the LLM.
 - ID-accepting parameters must include a concrete example in the description: `syn123456` for entity IDs, numeric strings for team/evaluation/submission/user IDs, URI form for JSON schema `$id` — because LLMs infer argument shape from example values, not just parameter names.
 - Tool functions put `ctx: Context` last, EXCEPT when every business arg is optional (defaulted): then `ctx` comes first, because Python forbids a non-default arg after a defaulted one (e.g. `get_entity_provenance(ctx, entity_id=None, ...)`). Service methods take `ctx: Context` first, then business args — no `self`, since services are `@staticmethod`. Don't swap the service/tool convention.
 
-## BM25 discovery transform
+## Tool listing and the `modify` scope
 
-`SplitCallTransform` (`src/synapse_mcp/discovery.py`, a `BM25SearchTransform` subclass) is registered at the bottom of `src/synapse_mcp/tools.py`, after every `@service_tool` has run — because it builds its index from the catalog at startup. Adding tools below the transform call silently excludes them.
+Every tool is listed directly in `tools/list` — there is no server-side search or call proxy, because OpenAI's app review requires every tool to be listed and per-tool names let clients approve each tool. The search-then-call transform (DPE-1641/DPE-1757) was removed after an Opus 5.5 eval showed the full list was as accurate or better, with fewer model calls, at about 25.5k tokens of tool definitions.
 
-The transform exposes `search_tools` (indexes the full catalog) plus **two** dispatch proxies: `call_read_tool` for read tools and `call_write_tool` for `write`/`destructive` tools. Routing is by the `mutation` alias tag — a read tool cannot be invoked through `call_write_tool` and vice versa. This split lets clients that gate permissions by tool name allow reads while withholding writes. So a tool's `operation=` is what determines which proxy can reach it.
+Read/write separation is by OAuth scope: `write_scope_middleware()` (`src/synapse_mcp/auth_middleware.py`) hides and blocks every `mutation`-tagged tool unless the token has `modify`, so a `view`-only sign-in sees only read tools. It is installed in OAuth mode only — PAT-over-HTTP requests carry no token, so it would hide every write tool; STDIO skips the check. A tool's `operation=` is therefore what decides whether `modify` is required.
 
-`always_visible = ["search_synapse", "get_entity"]` is intentional — these two cover the common first step of any Synapse workflow (lookup-by-ID, keyword-search). Expanding the list trades LLM context budget for one-shot access. Don't add entries without a justified reason.
+Annotations follow the verb: `update_` and `delete_` tools are `operation="destructive"` (they overwrite or remove state, so clients confirm first), `create_`/`register_`/`submit_` are `write`. `tests/test_tool_schemas.py` enforces this.
 
 No tool uploads or downloads file bytes. A File entity is creatable only via external URL or an existing file handle (`create_entity` with `entity_type="file"`); there is no wiki-write tool because the SDK wiki store path always writes markdown to disk. The one exception is `create_record_based_curation_task`, which uploads a header-only CSV template the server generates from a registered JSON schema (see `doc/tool-authoring.md`).
 

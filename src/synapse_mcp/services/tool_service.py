@@ -259,6 +259,13 @@ VALID_TOOL_PREFIXES: Tuple[str, ...] = (
 )
 
 
+# Alias tag ``_tags_for`` attaches to every write/destructive tool, and the
+# Synapse OAuth scope a token needs before those tools are listed or callable
+# (enforced by ``auth_middleware.write_scope_middleware``).
+MUTATION_TAG = "mutation"
+WRITE_SCOPE = "modify"
+
+
 DEFAULT_READ_ANNOTATIONS: Dict[str, bool] = {
     "readOnlyHint": True,
     "idempotentHint": True,
@@ -318,17 +325,18 @@ def _synapse_object_forms(obj: str) -> Tuple[str, ...]:
 
 
 def _tags_for(service: ServiceName, operation: Operation) -> frozenset:
-    """Compute the Visibility-transform tag set for a given service/operation.
+    """Compute the tag set for a given service/operation.
 
     Includes alias tags (``readonly``, ``mutation``, ``destructive``,
-    ``admin``) so a single Visibility rule can target a broad category
-    without listing every specific service name.
+    ``admin``) so a single rule can target a broad category without
+    listing every specific service name. ``mutation`` is what the
+    ``modify``-scope check keys on.
     """
     tags = {service, operation}
     if operation == "read":
         tags.add("readonly")
     if operation in ("write", "destructive"):
-        tags.add("mutation")
+        tags.add(MUTATION_TAG)
     if operation in ("destructive", "admin"):
         tags.add(operation)
     return frozenset(tags)

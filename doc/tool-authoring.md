@@ -1,11 +1,12 @@
 # Authoring MCP tools for synapse-mcp
 
-This repo exposes Synapse capabilities to LLMs through MCP tools. Tool
-discovery is driven by **BM25 keyword search over tool names,
-descriptions, parameter names, and parameter descriptions** (see
-`fastmcp.server.transforms.search.BM25SearchTransform`). Naming and
-description decisions directly determine whether the LLM finds the
-right tool.
+This repo exposes Synapse capabilities to LLMs through MCP tools. Every
+tool is listed directly in `tools/list`, so the LLM picks a tool by
+reading its name and description against all the others. Clients that
+search tools on their side (e.g. Claude Code) rank on the same words, and
+`tests/evals/test_tool_selection.py` checks them with BM25 keyword search.
+Naming and description decisions directly determine whether the LLM
+finds the right tool.
 
 This doc explains the conventions the `@service_tool` decorator
 enforces and why. Read it before adding or editing a tool.
@@ -36,8 +37,8 @@ Tool names must start with one of these approved verb prefixes:
 | `search_`    | read      | `search_synapse`         |
 | `check_`     | read      | `check_user_certified`   |
 | `validate_`  | read      | `validate_submission`    |
-| `create_`    | write     | `create_wiki`            |
-| `update_`    | write     | `update_entity_annotations` |
+| `create_`    | write     | `create_entity`          |
+| `update_`    | destructive | `update_entity` |
 | `register_`  | write     | `register_json_schema`   |
 | `submit_`    | write     | `submit_to_evaluation`   |
 | `delete_`    | destructive | `delete_curation_task` |
@@ -156,24 +157,23 @@ When in doubt, prefer the narrower operation — `destructive` over
 `write`, `admin` over `destructive` — so the MCP annotations
 correctly signal the effect of the call to clients.
 
-### How operation gates which call proxy reaches a tool
+`update_` tools are `destructive`, not `write`: an update overwrites or
+removes existing state (it can clear a field, drop a column, or revoke
+access), and `destructiveHint` is what tells clients to confirm first.
+`write` is for additive calls — `create_`, `register_`, `submit_`.
+`tests/test_tool_schemas.py` fails if a tool's annotations don't match its
+verb.
 
-Discovery runs through `SplitCallTransform` (`src/synapse_mcp/discovery.py`),
-which replaces the catalog with `search_tools` plus **two** dispatch
-proxies:
+### How operation decides who can call a tool
 
-- `call_read_tool` — executes read tools only.
-- `call_write_tool` — executes `write`/`destructive` tools only.
-
-`search_tools` indexes and returns the whole catalog, but the proxies
-route on the `mutation` alias tag that `operation="write"` and
-`operation="destructive"` attach. A read tool called through
-`call_write_tool` (or a write tool through `call_read_tool`) is rejected
-before dispatch. This split exists because many MCP clients gate
-permissions by **tool name**, not by the MCP annotation hints — so a
-client can allow `call_read_tool` while withholding `call_write_tool` to
-run the server read-only. Getting `operation` right is therefore what
-determines whether a tool is reachable for writes at all.
+Every tool is listed directly; there is no search or call proxy. The
+`mutation` alias tag that `operation="write"` and
+`operation="destructive"` attach is what `write_scope_middleware()`
+(`src/synapse_mcp/auth_middleware.py`) keys on: in OAuth mode, a token
+without Synapse's `modify` scope doesn't see those tools in `tools/list`
+and can't call them. Getting `operation` right is therefore what decides
+whether a tool needs `modify` at all — a write tool mislabelled `read`
+would be callable by a `view`-only sign-in.
 
 ### File content is never uploaded
 
@@ -256,7 +256,8 @@ async def get_entity_provenance(
 
 What this gives you:
 
-- `tags={"activity", "read", "readonly"}` for the Visibility transform.
+- `tags={"activity", "read", "readonly"}` (no `mutation`, so no `modify`
+  scope needed).
 - Default read-only annotations (`readOnlyHint=True`,
   `idempotentHint=True`, `destructiveHint=False`).
 - A description the LLM sees as:

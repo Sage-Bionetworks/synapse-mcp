@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the Available Tools table in README.md from the live catalog.
 
-Introspects the registered FastMCP tools (the same pre-transform catalog the
-BM25 eval consumes) and renders a Markdown table that is injected into
+Introspects the registered FastMCP tools (the full catalog the server lists
+in ``tools/list``) and renders a Markdown table that is injected into
 README.md between the BEGIN/END markers. Keeping the table generated means it
 never drifts from ``src/synapse_mcp/tools.py``.
 
@@ -153,10 +153,9 @@ def build_table(tools: Iterable[Tool]) -> str:
 
 
 async def _load_tools():
-    # _list_tools() returns the raw pre-transform catalog (all tools).
-    # list_tools() would return only the post-transform always-visible +
-    # synthetic search tools. See tests/evals/test_tool_selection.py.
-    return await mcp._list_tools()
+    # Every tool is listed directly. The write/destructive scope check is
+    # request-time middleware, so it doesn't filter this server-side call.
+    return await mcp.list_tools()
 
 
 def _render_block(table: str) -> str:

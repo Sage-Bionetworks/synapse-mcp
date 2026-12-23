@@ -34,11 +34,11 @@ Test suite for the Synapse MCP server. One `test_<domain>_service.py` per servic
 
 ## Eval harness — `tests/evals/test_tool_selection.py`
 
-Drives the FastMCP BM25 index directly against the raw tool catalog (no LLM in the loop). Enforces tool-selection accuracy per natural-language query.
+Ranks the full tool catalog with FastMCP's BM25 index (no LLM in the loop) as a check on names, descriptions, synonyms, and siblings. Enforces top-3 ranking per natural-language query.
 
-- **Uses `mcp._list_tools()` (private), not `mcp.list_tools()`.** `list_tools` runs through the registered transforms — post-transform the catalog is only `[get_entity, search_synapse, search_tools, call_tool]`, which defeats the eval. `_list_tools` returns the pre-transform 50-tool catalog, which is also what `BM25SearchTransform._search()` consumes internally.
+- **Uses `mcp.list_tools()`, the same full catalog clients see.** The server no longer has a search transform, so there's no pre-/post-transform split. BM25 here is a check on description quality, not a model of runtime behaviour.
 - **Each entry in `QUERY_FIXTURES` becomes a parametrized test** (`test_expected_tool_in_top_3`) that asserts the target tool is in the top-3 BM25 results. A regression on any query fails CI — this is stricter than the aggregate ≥90% top-3 gate mentioned in the PR description, because it enforces per-query.
-- **Add new fixtures for new tools.** When adding a tool (or changing names/synonyms/siblings), add at least one realistic user-language query here targeting it. Don't use Synapse jargon in the query — use what a real user would type.
+- **Add new fixtures for new tools.** When adding a tool (or changing names/synonyms/siblings), add at least one realistic user-language query here targeting it. Don't use Synapse jargon in the query — use what a real user would type. Write queries should include the details a user would give (the new name, the column type), so the fixtures also work in an LLM-in-the-loop run.
 
 ## `conftest.py` notes
 

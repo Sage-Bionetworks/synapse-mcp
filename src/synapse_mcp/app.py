@@ -15,7 +15,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
 from .oauth import create_oauth_proxy
-from .auth_middleware import OAuthTokenMiddleware, PATAuthMiddleware
+from .auth_middleware import (
+    OAuthTokenMiddleware,
+    PATAuthMiddleware,
+    write_scope_middleware,
+)
 
 logger = logging.getLogger("synapse_mcp.app")
 
@@ -311,8 +315,12 @@ _INSTRUCTIONS = (
     "Synapse is a collaborative data platform for researchers where data is organized in public or private projects. "
     "Synapse MCP Server helps users discover and understand Synapse data that they can see, providing tools for: "
     "searches, wiki retrieval, metadata retrieval, and project traversal (through projects/folders). "
+    "It can also create, update, and delete Synapse objects (entities, teams, evaluations, schemas, "
+    "curation tasks) when the user's sign-in grants the modify scope; without it only read tools are listed. "
+    "Before calling a tool that updates or deletes, confirm the target and the change with the user. "
+    "No tool uploads or downloads the content of the user's files. "
     "Review entity metadata for attribution and licensing. "
-    "Each connection must authenticate with a Synapse."
+    "Each connection must authenticate with a Synapse account."
 )
 
 # Shown on the sign-in page and sent to MCP clients. Embedded as a data URI so
@@ -332,6 +340,8 @@ if auth and has_oauth:
     # Production mode: OAuth authentication
     mcp = FastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=auth, **_BRANDING)
     mcp.add_middleware(OAuthTokenMiddleware())
+    # Write/destructive tools are listed and callable only with ``modify``.
+    mcp.add_middleware(write_scope_middleware())
 
     logger.info("Server configured for OAuth authentication (production mode)")
     print("🔐 OAuth authentication configured (production mode)")

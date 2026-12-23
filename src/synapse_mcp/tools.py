@@ -4,9 +4,9 @@ Every tool is declared via ``@service_tool`` (not ``@mcp.tool``
 directly). See ``doc/tool-authoring.md`` for naming, description,
 synonym, and sibling conventions.
 
-This module also installs the BM25 tool-discovery transform at the
-end (after every ``@service_tool`` has run), so the transform has
-the full catalog to index.
+Every tool here is listed directly in ``tools/list``. Write and
+destructive tools are listed and callable only for tokens with the
+``modify`` scope (see ``auth_middleware.write_scope_middleware``).
 """
 
 import warnings
@@ -17,7 +17,6 @@ from pydantic import Field
 from pydantic.json_schema import PydanticJsonSchemaWarning
 
 from .app import mcp
-from .discovery import SplitCallTransform
 from .services import (
     ActivityService,
     CurationTaskService,
@@ -1740,7 +1739,7 @@ async def create_entity(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Update Entity",
     description=(
@@ -1904,7 +1903,7 @@ async def delete_entity(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Set Entity ACL",
     description=(
@@ -1980,7 +1979,7 @@ async def delete_entity_acl(
 @service_tool(
     mcp,
     service="schema",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Bind Entity Schema",
     description=(
@@ -2054,7 +2053,7 @@ async def delete_entity_schema(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse table",
     title="Update Columns",
     description=(
@@ -2278,7 +2277,7 @@ async def create_evaluation(
 @service_tool(
     mcp,
     service="evaluation",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse evaluation",
     title="Update Evaluation",
     description=(
@@ -2342,7 +2341,7 @@ async def delete_evaluation(
 @service_tool(
     mcp,
     service="evaluation",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse evaluation",
     title="Update Evaluation ACL",
     description=(
@@ -2424,7 +2423,7 @@ async def submit_to_evaluation(
 @service_tool(
     mcp,
     service="submission",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse submission",
     title="Update Submission Status",
     description=(
@@ -2521,7 +2520,7 @@ async def delete_organization(
 @service_tool(
     mcp,
     service="organization",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse Organization",
     title="Update Organization ACL",
     description=(
@@ -2815,26 +2814,3 @@ async def delete_curation_task(
 ) -> Dict[str, Any]:
     """Delete a curation task by ID."""
     return await CurationTaskService.delete_task(ctx, task_id)
-
-
-# Applied after all tools are registered so the transform has the full
-# catalog to index. The LLM's default view becomes the two pinned tools
-# plus the synthetic ``search_tools`` / ``call_read_tool`` / ``call_write_tool``
-# trio; every other tool is reached by calling ``search_tools`` with a
-# natural-language query and then invoking ``call_read_tool`` (reads) or
-# ``call_write_tool`` (writes/deletes). The split lets clients that gate by
-# tool name allow reads while withholding writes.
-
-
-def _configure_discovery_transforms() -> None:
-    """Register the split-proxy BM25 search transform on the live server."""
-    mcp.add_transform(
-        SplitCallTransform(
-            max_results=7,
-            always_visible=["search_synapse", "get_entity"],
-            call_tool_name="call_read_tool",
-        )
-    )
-
-
-_configure_discovery_transforms()

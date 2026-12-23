@@ -20,7 +20,7 @@ You (your AI agent) can:
 
 The catalog includes both read tools and write/destructive tools (create/update/delete) across the entity, schema, team, evaluation, submission, organization, and curation domains. The server **never uploads or downloads file content** — File entities are created only via an external URL or an existing file handle, never from local file bytes. The single exception is `create_record_based_curation_task`, which uploads a header-only CSV template that the server generates from a registered JSON schema's property names, since a RecordSet must be backed by a CSV.
 
-Read and write tools are dispatched through separate proxies — `call_read_tool` and `call_write_tool` — so a client that gates permissions by tool name can allow reads while withholding writes to run the server read-only.
+Every tool is listed directly, so a client can allow or block each one by name. Write and destructive tools are only listed (and callable) when your sign-in grants Synapse's `modify` scope; a sign-in with only `view` sees the read tools. Tools that update or delete are marked destructive, so clients ask before running them.
 
 <!-- BEGIN GENERATED TOOLS: run `uv run python scripts/gen_tool_table.py` to update -->
 
@@ -336,9 +336,9 @@ If not set, the server defaults to `prod`.
 
 For contributor/development setup details, see [DEVELOPMENT.md](./DEVELOPMENT.md).
 
-#### Tool Discovery
+#### Tool Listing
 
-To keep the LLM's context small, the server does not expose the full tool catalog on every call. The default view is just two always-visible tools — `get_entity` and `search_synapse` — plus a synthetic `search_tools` / `call_tool` pair. To reach any other tool, the LLM issues a natural-language query to `search_tools` (a BM25-ranked search over tool names, descriptions, synonyms, and siblings) and then invokes the chosen tool via `call_tool`. See [doc/tool-authoring.md](./doc/tool-authoring.md) for the conventions each tool follows.
+The server lists its full tool catalog (about 25k tokens of tool definitions). Clients that search MCP tools on their side, such as Claude Code, load them only when needed. Earlier versions exposed only `search_tools`, `call_read_tool`, and `call_write_tool`; those are gone, so allow the individual tools (or the whole server) in your client's permission settings instead. See [doc/tool-authoring.md](./doc/tool-authoring.md) for the conventions each tool follows.
 
 ### Example Prompts
 
