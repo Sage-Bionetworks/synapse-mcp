@@ -36,7 +36,9 @@ CHATGPT_TOOLS = (
     "get_entity_provenance",
 )
 
-# No "modify": nothing at this address can change Synapse.
+# The exact scopes a sign-in for this address is granted, whatever the client
+# asks for. Without "modify", the token can't change anything in Synapse, at
+# this address or at /mcp.
 CHATGPT_SCOPES = ["openid", "view"]
 
 _INSTRUCTIONS = (
@@ -122,8 +124,9 @@ class SynapseFastMCP(FastMCP):
 
         if self.auth:
             # One sign-in for both addresses: accept this address as an OAuth
-            # resource, and publish its own metadata so clients can find it.
-            resource_url = self.auth.accept_resource_path(CHATGPT_PATH)
+            # resource, granted only CHATGPT_SCOPES, and publish its own
+            # metadata so clients can find it.
+            resource_url = self.auth.accept_resource_path(CHATGPT_PATH, CHATGPT_SCOPES)
             endpoint = RequireAuthMiddleware(
                 endpoint,
                 self.auth.required_scopes,

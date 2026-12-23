@@ -6,10 +6,12 @@ connects to each address can see and call.
 
 import asyncio
 import base64
+import functools
 import hashlib
 import json
 import re
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from starlette.testclient import TestClient
@@ -141,22 +143,23 @@ def oauth_client(monkeypatch, tmp_path):
         server.add_tool(tool)
     app = server.http_app(stateless_http=True, middleware=[grant_types_middleware])
     with TestClient(app, base_url=BASE_URL, follow_redirects=False) as test_client:
+        test_client.proxy = proxy
         yield test_client
 
 
-def authorize(client, resource):
+def authorize(client, resource, scope="openid view"):
     client_id = client.post("/register", json={
         "client_name": "ChatGPT", "redirect_uris": [CALLBACK],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"], "token_endpoint_auth_method": "none",
-        "scope": "openid view",
+        "scope": "openid view modify",
     }).json()["client_id"]
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(b"a" * 50).digest()).rstrip(b"=").decode()
     return client.get("/authorize", params={
         "client_id": client_id, "redirect_uri": CALLBACK, "response_type": "code",
         "code_challenge": challenge, "code_challenge_method": "S256",
-        "state": "s", "scope": "openid view", "resource": resource,
+        "state": "s", "scope": scope, "resource": resource,
     }).headers["location"]
 
 
@@ -192,3 +195,33 @@ class TestSignIn:
         location = authorize(oauth_client, resource)
         assert location.startswith(CALLBACK)
         assert "error=" in location and "code=" not in location
+
+
+def saved_scopes(client, location):
+    """The scopes FastMCP saved for this sign-in, which it sends to Synapse."""
+    [txn_id] = parse_qs(urlparse(location).query)["txn_id"]
+    transaction = client.portal.call(
+        functools.partial(client.proxy._transaction_store.get, key=txn_id))
+    return transaction.scopes
+
+
+class TestScopes:
+    @pytest.mark.parametrize("scope", [
+        "openid view modify", "openid modify", "openid", "openid view"])
+    def test_chatgpt_sign_in_is_granted_only_view(self, oauth_client, scope):
+        location = authorize(oauth_client, f"{BASE_URL}/chatgpt", scope=scope)
+        assert saved_scopes(oauth_client, location) == ["openid", "view"]
+
+    def test_main_address_keeps_the_requested_scopes(self, oauth_client):
+        location = authorize(oauth_client, f"{BASE_URL}/mcp", scope="openid view modify")
+        assert saved_scopes(oauth_client, location) == ["openid", "view", "modify"]
+
+    def test_chatgpt_sign_in_log_shows_requested_and_granted(self, oauth_client, caplog):
+        with caplog.at_level("INFO", logger="synapse_mcp.oauth"):
+            authorize(oauth_client, f"{BASE_URL}/chatgpt", scope="openid view modify")
+        [message] = [r.getMessage() for r in caplog.records
+                     if r.getMessage().startswith("Sign-in started")]
+        assert f"resource={BASE_URL}/chatgpt" in message
+        assert "scopes_requested=openid view modify" in message
+        assert "scopes_to_synapse=openid view" in message
+        assert "scopes_to_synapse=openid view modify" not in message
