@@ -9,7 +9,7 @@ from fastmcp.server.auth import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
 from fastmcp.utilities.ui import create_secure_html_response
 from mcp.server.auth.provider import OAuthClientInformationFull
-from pydantic import AnyUrl, TypeAdapter
+from pydantic import AnyHttpUrl, AnyUrl, TypeAdapter
 
 from .client_registry import (
     ClientRegistration,
@@ -68,10 +68,34 @@ class SessionAwareOAuthProxy(OAuthProxy):
         super().__init__(*args, **kwargs)
         self._client_registry = create_client_registry(os.environ)
         self._static_registrations = load_static_registrations()
+        self._extra_resource_urls: set[str] = set()
         logger.debug(
             "SessionAwareOAuthProxy initialized with client registry %s",
             type(self._client_registry).__name__,
         )
+
+    def accept_resource_path(self, path: str) -> AnyHttpUrl:
+        """Let clients sign in for a second address of this same server.
+
+        Returns the full URL of that address. Tokens keep the audience of the
+        main address, so a token is valid at both. What it can do is limited by
+        the tools each address lists and by the Synapse scopes it was granted.
+        """
+        url = self._get_resource_url(path)
+        self._extra_resource_urls.add(str(url).rstrip("/"))
+        return url
+
+    async def authorize(self, client, params) -> str:
+        """Treat an accepted second address as the main one (RFC 8707)."""
+        resource = getattr(params, "resource", None)
+        if resource:
+            # Clients may add a query string; FastMCP ignores it as well.
+            requested = urlparse(str(resource))._replace(
+                params="", query="", fragment="")
+            if urlunparse(requested).rstrip("/") in self._extra_resource_urls:
+                params = params.model_copy(
+                    update={"resource": str(self._resource_url)})
+        return await super().authorize(client, params)
 
     def _registration_to_proxy_client(self, record: ClientRegistration) -> ProxyDCRClient:
         """Build a ProxyDCRClient from a persisted ClientRegistration."""

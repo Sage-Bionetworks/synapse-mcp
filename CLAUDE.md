@@ -42,6 +42,8 @@ The transform exposes `search_tools` (indexes the full catalog) plus **two** dis
 
 No tool uploads or downloads file bytes. A File entity is creatable only via external URL or an existing file handle (`create_entity` with `entity_type="file"`); there is no wiki-write tool because the SDK wiki store path always writes markdown to disk. The one exception is `create_record_based_curation_task`, which uploads a header-only CSV template the server generates from a registered JSON schema (see `doc/tool-authoring.md`).
 
+`/chatgpt` (`src/synapse_mcp/chatgpt.py`) is a second address in the same app that lists only the tools in `CHATGPT_TOOLS` — because OpenAI reviews every tool a plugin lists, and this fixes which ones those are. OpenAI rescans it daily, so changing that tuple, or those tools' names, descriptions or schemas, changes the published plugin.
+
 ## Error response shape
 
 All tool errors are dicts with at minimum `error: str` and `error_type: str`, optional `status_code: int`, plus any context keys declared on the service method's `@error_boundary(error_context_keys=(...))`. Don't invent a different error shape — MCP clients parse this one.
