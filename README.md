@@ -164,6 +164,10 @@ Go to **Settings > Connectors > Add custom connector** and enter the URL `https:
 
 <img width="664" height="146" alt="Claude Desktop connector setup" src="https://github.com/user-attachments/assets/fcfe54ba-1c1c-4fa8-9bae-c198cffff6ce" />
 
+#### ChatGPT
+
+`https://mcp.synapse.org/chatgpt` is a read-only address for the ChatGPT plugin. It lists five tools: `search_synapse`, `get_entity`, `get_entity_annotations`, `get_entity_children` and `get_entity_provenance`. It runs in the same application and uses the same sign-in as `/mcp`.
+
 #### Claude Code (CLI)
 
 ```bash
