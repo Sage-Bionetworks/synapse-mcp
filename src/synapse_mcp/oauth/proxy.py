@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from fastmcp.server.auth import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
+from fastmcp.utilities.ui import create_secure_html_response
 from mcp.server.auth.provider import OAuthClientInformationFull
 from pydantic import AnyUrl, TypeAdapter
 
@@ -17,6 +18,47 @@ from .client_registry import (
 )
 
 logger = logging.getLogger("synapse_mcp.oauth")
+
+
+GOVERNANCE_URL = "https://docs.synapse.org/synapse-docs/synapse-governance"
+DATA_ACCESS_TYPES_URL = "https://docs.synapse.org/synapse-docs/data-access-types"
+TERMS_URL = "https://www.synapse.org/TrustCenter:TermsOfService"
+_LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"'
+
+# Wording pending governance sign-off (DPE-1901).
+DATA_USE_NOTICE_HTML = f"""
+        <div class="info-box" role="note" style="text-align:left;
+        background:#fff7ed;border:1px solid #f97316;color:#7c2d12">
+            <p><strong style="color:#c2410c">Before you continue</strong></p>
+            <ul style="margin:8px 0 0 20px">
+                <li>If you are not on an enterprise AI plan, turn off model
+                training in your AI tool's settings first.</li>
+                <li>Do not use a consumer AI plan with controlled-access data
+                or metadata.
+                <a href="{DATA_ACCESS_TYPES_URL}" {_LINK_ATTRS}>Synapse data
+                access types</a></li>
+                <li>The assistant may be able to create, change, share or delete
+                things in Synapse on your behalf.</li>
+            </ul>
+        </div>
+"""
+ACKNOWLEDGE_CHECKBOX_HTML = f"""
+            <p style="text-align:left;margin:0 0 20px">
+                <label>
+                    <input type="checkbox" name="ai_policy_ack" value="yes"
+                    required />
+                    I've read the notice above, the
+                    <a href="{GOVERNANCE_URL}" {_LINK_ATTRS}>Synapse governance
+                    policies</a> and the
+                    <a href="{TERMS_URL}" {_LINK_ATTRS}>Terms of Service</a>,
+                    and will follow them.
+                </label>
+            </p>
+            """
+_CONSENT_FORM_MARKER = '<form id="consentForm"'
+_BUTTON_GROUP_MARKER = '<div class="button-group">'
+_DENY_BUTTON_MARKER = 'value="deny"'
+_MARKERS = (_CONSENT_FORM_MARKER, _BUTTON_GROUP_MARKER, _DENY_BUTTON_MARKER)
 
 
 class SessionAwareOAuthProxy(OAuthProxy):
@@ -108,6 +150,41 @@ class SessionAwareOAuthProxy(OAuthProxy):
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("Unable to persist OAuth client %s: %s",
                            client_info.client_id, exc)
+
+    async def _show_consent_page(self, request):
+        """Add the data-use notice and acknowledgement to the consent page."""
+        response = await super()._show_consent_page(request)
+        if response.status_code != 200:
+            return response  # FastMCP error page or redirect
+        body = response.body.decode("utf-8")
+        missing = [m for m in _MARKERS if m not in body]
+        if missing:
+            # Fail closed: never show Allow without the notice and tick box.
+            raise RuntimeError(
+                f"FastMCP consent page markup changed; missing {missing}. "
+                "The data-use notice cannot be shown, so sign-in is blocked."
+            )
+        for marker, replacement in (
+            (_CONSENT_FORM_MARKER, DATA_USE_NOTICE_HTML + _CONSENT_FORM_MARKER),
+            (_BUTTON_GROUP_MARKER, ACKNOWLEDGE_CHECKBOX_HTML + _BUTTON_GROUP_MARKER),
+            # Deny must work without ticking the box.
+            (_DENY_BUTTON_MARKER, _DENY_BUTTON_MARKER + " formnovalidate"),
+        ):
+            body = body.replace(marker, replacement, 1)
+        response.body = body.encode("utf-8")
+        response.headers["content-length"] = str(len(response.body))
+        return response
+
+    async def _submit_consent(self, request):
+        """Refuse approval unless the acknowledgement box was ticked."""
+        form = await request.form()  # cached by Starlette for super()
+        if form.get("action") == "approve" and form.get("ai_policy_ack") != "yes":
+            return create_secure_html_response(
+                "<h1>Acknowledgement required</h1><p>Go back and tick the box "
+                "to confirm you have read the notice.</p>",
+                status_code=400,
+            )
+        return await super()._submit_consent(request)
 
     async def _handle_idp_callback(self, request, *args, **kwargs):
         result = await super()._handle_idp_callback(request, *args, **kwargs)
