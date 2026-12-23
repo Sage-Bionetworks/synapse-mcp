@@ -1,10 +1,8 @@
 """Catalog-wide guards on the tool list every client (and app reviewer) sees.
 
-* Every ``mutation``-tagged tool (write + destructive) argument has a
-  description, so a new write tool can't ship with a bare ``inputSchema``
-  property. Scoped to ``mutation`` on purpose — the read catalog has the same
-  gap and is out of scope here (see CLAUDE.md / the architecture ADR for DPE's
-  PR-47 review-feedback ticket).
+* Every tool argument has a description, and every ID argument a concrete
+  example, so no tool ships with a bare ``inputSchema`` property. App
+  reviewers and the LLM read these for every listed tool.
 * Annotations match the verb: clients decide when to ask the user for
   confirmation from ``readOnlyHint`` / ``destructiveHint``.
 """
@@ -25,13 +23,11 @@ def anyio_backend():
     return "asyncio"
 
 
-async def test_every_mutation_tool_argument_has_a_description():
+async def test_every_tool_argument_has_a_description():
     tools = await mcp.list_tools()
 
     missing = []
     for tool in tools:
-        if "mutation" not in tool.tags:
-            continue
         properties = (tool.parameters or {}).get("properties", {})
         for name, schema in properties.items():
             if not schema.get("description"):
@@ -40,16 +36,12 @@ async def test_every_mutation_tool_argument_has_a_description():
     assert not missing, f"Parameters missing a description: {missing}"
 
 
-async def test_every_mutation_tool_id_argument_has_a_concrete_example():
+async def test_every_tool_id_argument_has_a_concrete_example():
     # CLAUDE.md requires a concrete example on every ID-accepting parameter.
-    # Scoped to ``mutation`` for the same reason as the test above — the read
-    # catalog has the same gap and is a recorded out-of-scope follow-up.
     tools = await mcp.list_tools()
 
     missing = []
     for tool in tools:
-        if "mutation" not in tool.tags:
-            continue
         properties = (tool.parameters or {}).get("properties", {})
         for name, schema in properties.items():
             if not ID_PARAM_RE.search(name):
