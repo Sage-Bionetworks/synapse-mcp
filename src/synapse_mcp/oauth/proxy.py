@@ -100,7 +100,13 @@ class SessionAwareOAuthProxy(OAuthProxy):
         # A CIMD client ID is the URL of its metadata document and names the
         # client by itself, so only registered (DCR) clients need a lookup.
         if not urlparse(client_id).scheme:
-            client = await self.get_client(client_id)
+            try:
+                client = await self.get_client(client_id)
+            except Exception:  # a store outage shouldn't turn a valid token into a 500
+                logger.warning(
+                    "Client lookup failed for %s; recording it without redirect URIs",
+                    client_id, exc_info=True)
+                client = None
             if client is not None:
                 redirect_uris = [str(uri) for uri in client.redirect_uris or []]
 
@@ -154,7 +160,8 @@ class SessionAwareOAuthProxy(OAuthProxy):
 
         proxy_client = self._registration_to_proxy_client(registration)
 
-        logger.info("Resolved client %s from %s", client_id, source)
+        # DEBUG, not INFO: load_access_token looks the client up on every request.
+        logger.debug("Resolved client %s from %s", client_id, source)
         return proxy_client
 
     async def register_client(self, client_info):

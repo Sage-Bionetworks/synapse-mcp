@@ -1,0 +1,294 @@
+[
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "entity",
+          "read",
+          "readonly"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user wants the metadata, record, details, or info for a specific Synapse entity given its Synapse ID. A Synapse entity is any first-class Synapse object \u2014 project, folder, file, table, view, dataset, dataset collection, or Docker repository. Entity ID example: syn123456. Only metadata is returned; file content is never downloaded.\n\nRelated terms: project, folder, file, table, view, dataset, dataset collection, record, details, info, fetch\n\nDistinct from: get_entity_annotations, get_entity_children, get_link, search_synapse",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "description": "Synapse ID of the entity, e.g. syn123456.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_entity",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Fetch Entity"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "entity",
+          "read",
+          "readonly"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user wants the custom annotations (metadata key/value pairs) attached to a Synapse entity. Annotations are user-defined tags/properties on an entity such as tissue type, disease, assay, or any other arbitrary key/value pair. Entity ID example: syn123456. Returns only annotations \u2014 call get_entity for full entity metadata instead.\n\nRelated terms: metadata, tags, properties, key-value pairs\n\nDistinct from: get_entity, get_entity_schema_derived_keys",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "description": "Synapse ID of the entity, e.g. syn123456.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_entity_annotations",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Fetch Entity Annotations"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "entity",
+          "read",
+          "readonly"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user wants to list the files and sub-folders immediately inside a Synapse entity container (one level deep). Works on Projects and Folders. Entity ID example: syn123456. Call repeatedly on child folders to traverse deeper.\n\nRelated terms: contents, files in folder, listing, project, folder, file, table, view, dataset, dataset collection\n\nDistinct from: get_entity, search_synapse",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "description": "Synapse ID of the folder or project, e.g. syn123456.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_id"
+      ],
+      "type": "object"
+    },
+    "name": "get_entity_children",
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "title": "List Entity Children"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "activity",
+          "read",
+          "readonly"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user wants to know what produced a Synapse entity \u2014 its data lineage, inputs, outputs, code executed, and the activity that generated it. Works on any Synapse entity (project, folder, file, table, view, dataset). Look up by entity ID (with optional version) or by Activity ID directly. Entity ID example: syn123456. Activity ID example: 9660001.\n\nRelated terms: lineage, history, inputs, outputs, derived from, provenance record, run, execution\n\nDistinct from: get_entity",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "activity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Activity ID to look up directly instead of an entity, e.g. '9660001'."
+        },
+        "entity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Synapse ID of the entity whose provenance (data history) to fetch, e.g. syn123456. Provide this or activity_id."
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entity version number, e.g. 3; only with entity_id. Defaults to the latest version."
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_entity_provenance",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Fetch Entity Provenance"
+  },
+  {
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "read",
+          "readonly",
+          "search"
+        ]
+      }
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "Use this when the user wants to search for Synapse entities matching a keyword, topic, or subject (e.g. 'brain tissue', 'cancer_type=glioma'). Searches across all Synapse entity types (project, folder, file, table, view, dataset). Example entity type filter: 'file'. Parent ID example: syn123456. Returns ranked matches. Use search_entity_by_name when looking up an entity by exact name, search_entities_by_md5 for MD5 hash lookups.\n\nRelated terms: project, folder, file, table, view, dataset, dataset collection, find, lookup, query, discover, keyword, topic, about\n\nDistinct from: get_entity, search_entity_by_name, search_entities_by_md5",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only return this entity type, e.g. 'file', 'folder', 'project', 'table' or 'dataset'."
+        },
+        "entity_types": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only return these entity types, e.g. ['file', 'folder']. Combined with entity_type."
+        },
+        "limit": {
+          "default": 20,
+          "description": "Maximum results to return, 1-100 (default 20).",
+          "type": "integer"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entity name to search for. Added to the keywords, not an exact match; use search_entity_by_name for exact names."
+        },
+        "offset": {
+          "default": 0,
+          "description": "Number of results to skip, for paging (default 0).",
+          "type": "integer"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only return entities inside this project or folder, e.g. syn123456."
+        },
+        "query_term": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Keyword or phrase to search for, e.g. 'brain tissue'."
+        }
+      },
+      "type": "object"
+    },
+    "name": "search_synapse",
+    "outputSchema": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "title": "Search Synapse"
+  }
+]

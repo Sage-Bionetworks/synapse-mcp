@@ -7,6 +7,7 @@ middleware through an in-memory MCP client with a fake token in the request
 auth context, so nothing reaches Synapse.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from starlette.testclient import TestClient
 
 from synapse_mcp import mcp
 from synapse_mcp.auth_middleware import (
@@ -262,6 +264,15 @@ class TestLoadAccessToken:
         assert access.claims[MCP_CLIENT_CLAIM] == {
             "client_id": "dcr-gone", "redirect_uris": []}
 
+    async def test_failed_client_lookup_keeps_the_token(self, proxy):
+        proxy.get_client = AsyncMock(side_effect=ConnectionError("redis down"))
+
+        access = await proxy.load_access_token(_token(proxy, "dcr-chatgpt"))
+
+        assert access.claims["sub"] == "123"
+        assert access.claims[MCP_CLIENT_CLAIM] == {
+            "client_id": "dcr-chatgpt", "redirect_uris": []}
+
     async def test_rejected_token_stays_rejected(self, proxy, monkeypatch):
         async def rejected(self, token):
             return None
@@ -285,6 +296,94 @@ class TestLoadAccessToken:
             auth_context_var.reset(reset)
 
         assert names == CHATGPT_TOOLS
+
+
+class TestOverHTTP:
+    """A real bearer token through FastMCP's HTTP auth, not a hand-set context.
+
+    This is the path ChatGPT takes: the bearer check calls the proxy's
+    ``load_access_token``, and the middleware reads the token from the request.
+    If FastMCP stopped calling the override, ChatGPT would get the full list.
+    """
+
+    @pytest.fixture
+    async def http(self, proxy):
+        server = FastMCP(
+            "chatgpt-http-test",
+            auth=proxy,
+            middleware=[write_scope_middleware(), chatgpt_tools_middleware()],
+        )
+        for tool in await mcp.list_tools():
+            server.add_tool(tool)
+        # Stateless JSON keeps the exchange to one plain POST per request.
+        app = server.http_app(stateless_http=True, json_response=True)
+        with TestClient(app, base_url="http://localhost:9000") as client:
+            yield client
+
+    @staticmethod
+    def _listed(http, token):
+        response = http.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        assert response.status_code == 200, response.text
+        return {tool["name"] for tool in response.json()["result"]["tools"]}
+
+    async def test_chatgpt_token_lists_only_its_tools(self, proxy, http):
+        proxy.get_client = AsyncMock(return_value=SimpleNamespace(
+            redirect_uris=[CHATGPT_REDIRECT]))
+
+        assert self._listed(http, _token(proxy, "dcr-chatgpt")) == CHATGPT_TOOLS
+
+    async def test_other_token_keeps_the_read_list(self, proxy, catalog, http):
+        _, _, reads = catalog
+        proxy.get_client = AsyncMock(return_value=SimpleNamespace(
+            redirect_uris=[CLAUDE_REDIRECT]))
+
+        assert self._listed(http, _token(proxy, "dcr-claude")) == reads
+
+    async def test_missing_token_is_refused(self, http):
+        response = http.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+
+        assert response.status_code == 401
+
+
+SNAPSHOT = Path(__file__).parent / "snapshots" / "chatgpt_tools.json"
+UPDATE_SNAPSHOT_ENV = "UPDATE_CHATGPT_SNAPSHOT"
+
+
+async def test_chatgpt_tool_metadata_matches_snapshot(catalog):
+    """Pin exactly what ChatGPT is shown, because merging it publishes it.
+
+    OpenAI rescans the live server daily and can't be held back, so any change
+    here (including ``Related terms:`` / ``Distinct from:`` lines rendered from
+    *other* tools' synonyms and siblings) reaches the published plugin.
+    """
+    server, _, _ = catalog
+    with signed_in(ALL_SCOPES, CHATGPT):
+        async with Client(server) as client:
+            tools = await client.list_tools()
+    current = sorted(
+        (tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+         for tool in tools),
+        key=lambda tool: tool["name"],
+    )
+
+    if os.environ.get(UPDATE_SNAPSHOT_ENV):
+        SNAPSHOT.parent.mkdir(exist_ok=True)
+        SNAPSHOT.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
+
+    assert current == json.loads(SNAPSHOT.read_text()), (
+        "ChatGPT's tool metadata changed. OpenAI's daily scan will pick this up "
+        "from the live server once it's deployed. If the change is intended, "
+        f"regenerate with `{UPDATE_SNAPSHOT_ENV}=1 uv run pytest "
+        "tests/test_chatgpt_tools.py -k snapshot` and commit the diff."
+    )
 
 
 def _middleware_in_child(env_overrides, drop):
