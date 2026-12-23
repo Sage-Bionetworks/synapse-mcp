@@ -18,6 +18,7 @@ from .oauth import create_oauth_proxy
 from .auth_middleware import (
     OAuthTokenMiddleware,
     PATAuthMiddleware,
+    chatgpt_tools_middleware,
     write_scope_middleware,
 )
 
@@ -315,8 +316,8 @@ _INSTRUCTIONS = (
     "Synapse is a collaborative data platform for researchers where data is organized in public or private projects. "
     "Synapse MCP Server helps users discover and understand Synapse data that they can see, providing tools for: "
     "searches, wiki retrieval, metadata retrieval, and project traversal (through projects/folders). "
-    "It can also create, update, and delete Synapse objects (entities, teams, evaluations, schemas, "
-    "curation tasks) when the user's sign-in grants the modify scope; without it only read tools are listed. "
+    "Which tools are available depends on the client and the sign-in; "
+    "some sign-ins can also create, update, or delete Synapse objects. "
     "Before calling a tool that updates or deletes, confirm the target and the change with the user. "
     "No tool uploads or downloads the content of the user's files. "
     "Review entity metadata for attribution and licensing. "
@@ -342,6 +343,8 @@ if auth and has_oauth:
     mcp.add_middleware(OAuthTokenMiddleware())
     # Write/destructive tools are listed and callable only with ``modify``.
     mcp.add_middleware(write_scope_middleware())
+    # A ChatGPT sign-in sees only the five tools OpenAI reviews.
+    mcp.add_middleware(chatgpt_tools_middleware())
 
     logger.info("Server configured for OAuth authentication (production mode)")
     print("🔐 OAuth authentication configured (production mode)")

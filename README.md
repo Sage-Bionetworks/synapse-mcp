@@ -340,6 +340,8 @@ For contributor/development setup details, see [DEVELOPMENT.md](./DEVELOPMENT.md
 
 The server lists its full tool catalog (about 25k tokens of tool definitions). Clients that search MCP tools on their side, such as Claude Code, load them only when needed. Earlier versions exposed only `search_tools`, `call_read_tool`, and `call_write_tool`; those are gone, so allow the individual tools (or the whole server) in your client's permission settings instead. See [doc/tool-authoring.md](./doc/tool-authoring.md) for the conventions each tool follows.
 
+ChatGPT is the exception: when you connect from ChatGPT, it lists only `search_synapse`, `get_entity`, `get_entity_annotations`, `get_entity_children` and `get_entity_provenance`.
+
 ### Example Prompts
 
 See [usage examples](./doc/usage.md)
