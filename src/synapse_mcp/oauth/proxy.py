@@ -58,6 +58,7 @@ ACKNOWLEDGE_CHECKBOX_HTML = f"""
 _CONSENT_FORM_MARKER = '<form id="consentForm"'
 _BUTTON_GROUP_MARKER = '<div class="button-group">'
 _DENY_BUTTON_MARKER = 'value="deny"'
+_MARKERS = (_CONSENT_FORM_MARKER, _BUTTON_GROUP_MARKER, _DENY_BUTTON_MARKER)
 
 
 class SessionAwareOAuthProxy(OAuthProxy):
@@ -153,9 +154,16 @@ class SessionAwareOAuthProxy(OAuthProxy):
     async def _show_consent_page(self, request):
         """Add the data-use notice and acknowledgement to the consent page."""
         response = await super()._show_consent_page(request)
-        body = getattr(response, "body", b"").decode("utf-8")
-        if _CONSENT_FORM_MARKER not in body:
-            return response  # redirect or error page
+        if response.status_code != 200:
+            return response  # FastMCP error page or redirect
+        body = response.body.decode("utf-8")
+        missing = [m for m in _MARKERS if m not in body]
+        if missing:
+            # Fail closed: never show Allow without the notice and tick box.
+            raise RuntimeError(
+                f"FastMCP consent page markup changed; missing {missing}. "
+                "The data-use notice cannot be shown, so sign-in is blocked."
+            )
         for marker, replacement in (
             (_CONSENT_FORM_MARKER, DATA_USE_NOTICE_HTML + _CONSENT_FORM_MARKER),
             (_BUTTON_GROUP_MARKER, ACKNOWLEDGE_CHECKBOX_HTML + _BUTTON_GROUP_MARKER),

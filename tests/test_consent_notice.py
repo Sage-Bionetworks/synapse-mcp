@@ -11,6 +11,7 @@ from fastmcp import FastMCP
 from starlette.testclient import TestClient
 
 from synapse_mcp.oauth.proxy import (
+    _MARKERS,
     DATA_ACCESS_TYPES_URL,
     GOVERNANCE_URL,
     TERMS_URL,
@@ -102,6 +103,19 @@ def test_deny_does_not_need_acknowledgement(consent):
     response = submit(consent, action="deny")
     assert response.status_code == 302
     assert "error=access_denied" in response.headers["location"]
+
+
+@pytest.mark.parametrize("marker", _MARKERS)
+def test_changed_fastmcp_markup_blocks_sign_in(consent, monkeypatch, marker):
+    """If FastMCP's page no longer has a marker, refuse to show it at all."""
+    from fastmcp.server.auth.oauth_proxy import consent as fastmcp_consent
+
+    client, url, _ = consent
+    real = fastmcp_consent.create_consent_html
+    monkeypatch.setattr(fastmcp_consent, "create_consent_html",
+                        lambda **kw: real(**kw).replace(marker, ""))
+    with pytest.raises(RuntimeError, match="markup changed"):
+        client.get(url)
 
 
 def test_server_sends_synapse_logo():
