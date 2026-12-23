@@ -36,10 +36,12 @@ from datetime import datetime, timezone
 import logging
 import os
 from typing import Any, Optional
+from urllib.parse import urlparse
 
-from fastmcp.server.auth import restrict_tag
+from fastmcp.server.auth import AuthContext, restrict_tag
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.server.middleware.authorization import AuthMiddleware
+from fastmcp.tools.base import Tool
 try:
     from fastmcp.server.dependencies import get_http_request
 except ImportError:
@@ -48,6 +50,7 @@ except ImportError:
 
 from starlette.exceptions import HTTPException
 
+from .oauth.proxy import MCP_CLIENT_CLAIM
 from .services.tool_service import MUTATION_TAG, WRITE_SCOPE
 from .utils import mask_identifier, mask_token
 
@@ -68,6 +71,65 @@ def write_scope_middleware() -> AuthMiddleware:
     skips the check on the STDIO transport.
     """
     return AuthMiddleware(auth=restrict_tag(MUTATION_TAG, scopes=[WRITE_SCOPE]))
+
+
+# The complete tool list ChatGPT sees. OpenAI reviews every tool its plugin
+# lists and rescans daily, so changing this set, or these tools' names,
+# descriptions or schemas, changes the published plugin.
+CHATGPT_TOOLS = frozenset({
+    "search_synapse",
+    "get_entity",
+    "get_entity_annotations",
+    "get_entity_children",
+    "get_entity_provenance",
+})
+
+# ChatGPT's OAuth redirect URIs and CIMD client IDs are all on this host
+# (https://developers.openai.com/apps-sdk/build/auth).
+CHATGPT_HOST = "chatgpt.com"
+
+
+def is_chatgpt_client(client_id: str, redirect_uris: list[str]) -> bool:
+    """Whether an MCP client is ChatGPT, by its CIMD client ID or redirect URIs.
+
+    A sign-in code can only be delivered to a registered redirect URI, so a
+    token for a client with a ChatGPT redirect came through ChatGPT. Another
+    client copying that URI only limits itself to fewer tools.
+    """
+    for url in (client_id, *redirect_uris):
+        parsed = urlparse(url)
+        if parsed.scheme == "https" and parsed.hostname == CHATGPT_HOST:
+            return True
+    return False
+
+
+class ChatGPTToolsMiddleware(AuthMiddleware):
+    """``AuthMiddleware`` that limits ChatGPT sign-ins to ``CHATGPT_TOOLS``."""
+
+
+def chatgpt_tools_middleware() -> AuthMiddleware:
+    """Show a ChatGPT sign-in only the tools in ``CHATGPT_TOOLS``.
+
+    Other tools, resources and prompts are dropped from the lists and refused
+    when called, on every address, so a ChatGPT token can't reach more than
+    OpenAI reviewed. Other clients are unaffected.
+
+    The MCP client comes from the ``MCP_CLIENT_CLAIM`` claim that
+    ``SessionAwareOAuthProxy.load_access_token`` adds. A token without it
+    (PAT mode, STDIO) is left alone. OAuth mode only, like
+    ``write_scope_middleware``.
+    """
+
+    def check(ctx: AuthContext) -> bool:
+        claims = ctx.token.claims if ctx.token is not None else None
+        client = (claims or {}).get(MCP_CLIENT_CLAIM)
+        if not client or not is_chatgpt_client(
+            client.get("client_id", ""), client.get("redirect_uris", [])
+        ):
+            return True
+        return isinstance(ctx.component, Tool) and ctx.component.name in CHATGPT_TOOLS
+
+    return ChatGPTToolsMiddleware(auth=check)
 
 
 class AuthenticationError(HTTPException):
@@ -419,4 +481,11 @@ class PATAuthMiddleware(Middleware):
                 "FastMCP context does not expose set_state; unable to inject PAT")
 
 
-__all__ = ["OAuthTokenMiddleware", "PATAuthMiddleware", "write_scope_middleware"]
+__all__ = [
+    "CHATGPT_TOOLS",
+    "OAuthTokenMiddleware",
+    "PATAuthMiddleware",
+    "chatgpt_tools_middleware",
+    "is_chatgpt_client",
+    "write_scope_middleware",
+]

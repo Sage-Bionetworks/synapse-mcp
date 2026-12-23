@@ -60,6 +60,10 @@ _BUTTON_GROUP_MARKER = '<div class="button-group">'
 _DENY_BUTTON_MARKER = 'value="deny"'
 _MARKERS = (_CONSENT_FORM_MARKER, _BUTTON_GROUP_MARKER, _DENY_BUTTON_MARKER)
 
+# Access-token claim naming the MCP client that signed in:
+# ``{"client_id": str, "redirect_uris": [str, ...]}``.
+MCP_CLIENT_CLAIM = "mcp_client"
+
 
 class SessionAwareOAuthProxy(OAuthProxy):
     """OAuth proxy with persistent client registry backed by Redis/file."""
@@ -72,6 +76,39 @@ class SessionAwareOAuthProxy(OAuthProxy):
             "SessionAwareOAuthProxy initialized with client registry %s",
             type(self._client_registry).__name__,
         )
+
+    async def load_access_token(self, token: str):  # type: ignore[override]
+        """Verify a token, and record which MCP client it was issued to.
+
+        FastMCP hands tool checks the upstream Synapse token, whose
+        ``client_id`` is this server's own Synapse OAuth client. The MCP client
+        (ChatGPT, Claude, ...) is only named in our own token, so copy it into
+        the claims under ``MCP_CLIENT_CLAIM`` for checks such as
+        ``chatgpt_tools_middleware``.
+        """
+        access = await super().load_access_token(token)
+        if access is None:
+            return None
+        try:
+            client_id = self.jwt_issuer.verify_token(token).get("client_id")
+        except Exception:  # super() already verified it; stay permissive here
+            client_id = None
+        if not client_id:
+            return access
+
+        redirect_uris: list[str] = []
+        # A CIMD client ID is the URL of its metadata document and names the
+        # client by itself, so only registered (DCR) clients need a lookup.
+        if not urlparse(client_id).scheme:
+            client = await self.get_client(client_id)
+            if client is not None:
+                redirect_uris = [str(uri) for uri in client.redirect_uris or []]
+
+        claims = {
+            **(access.claims or {}),
+            MCP_CLIENT_CLAIM: {"client_id": client_id, "redirect_uris": redirect_uris},
+        }
+        return access.model_copy(update={"claims": claims})
 
     def _registration_to_proxy_client(self, record: ClientRegistration) -> ProxyDCRClient:
         """Build a ProxyDCRClient from a persisted ClientRegistration."""

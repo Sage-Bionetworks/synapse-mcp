@@ -18,6 +18,7 @@ from .oauth import create_oauth_proxy
 from .auth_middleware import (
     OAuthTokenMiddleware,
     PATAuthMiddleware,
+    chatgpt_tools_middleware,
     write_scope_middleware,
 )
 
@@ -342,6 +343,8 @@ if auth and has_oauth:
     mcp.add_middleware(OAuthTokenMiddleware())
     # Write/destructive tools are listed and callable only with ``modify``.
     mcp.add_middleware(write_scope_middleware())
+    # A ChatGPT sign-in sees only the five tools OpenAI reviews.
+    mcp.add_middleware(chatgpt_tools_middleware())
 
     logger.info("Server configured for OAuth authentication (production mode)")
     print("🔐 OAuth authentication configured (production mode)")
