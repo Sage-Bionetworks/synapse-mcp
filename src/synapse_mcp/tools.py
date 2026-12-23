@@ -4,9 +4,9 @@ Every tool is declared via ``@service_tool`` (not ``@mcp.tool``
 directly). See ``doc/tool-authoring.md`` for naming, description,
 synonym, and sibling conventions.
 
-This module also installs the BM25 tool-discovery transform at the
-end (after every ``@service_tool`` has run), so the transform has
-the full catalog to index.
+Every tool here is listed directly in ``tools/list``. Write and
+destructive tools are listed and callable only for tokens with the
+``modify`` scope (see ``auth_middleware.write_scope_middleware``).
 """
 
 import warnings
@@ -17,7 +17,6 @@ from pydantic import Field
 from pydantic.json_schema import PydanticJsonSchemaWarning
 
 from .app import mcp
-from .discovery import SplitCallTransform
 from .services import (
     ActivityService,
     CurationTaskService,
@@ -117,7 +116,7 @@ _DELETE_SYNONYMS = ("delete", "remove", "destroy")
         "search_synapse",
     ),
 )
-async def get_entity(entity_id: str, ctx: Context) -> Dict[str, Any]:
+async def get_entity(entity_id: Annotated[str, Field(description='Synapse ID of the entity, e.g. syn123456.')], ctx: Context) -> Dict[str, Any]:
     """Return Synapse entity metadata by ID."""
     if not validate_synapse_id(entity_id):
         return {"error": f"Invalid Synapse ID: {entity_id}"}
@@ -146,7 +145,11 @@ async def get_entity(entity_id: str, ctx: Context) -> Dict[str, Any]:
     ),
 )
 async def get_entity_annotations(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the entity, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Return custom annotations for a Synapse entity."""
     if not validate_synapse_id(entity_id):
@@ -174,9 +177,33 @@ async def get_entity_annotations(
 )
 async def get_entity_provenance(
     ctx: Context,
-    entity_id: Optional[str] = None,
-    version: Optional[int] = None,
-    activity_id: Optional[str] = None,
+    entity_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Synapse ID of the entity whose provenance (data history) to "
+                "fetch, e.g. syn123456. Provide this or activity_id."
+            )
+        ),
+    ] = None,
+    version: Annotated[
+        Optional[int],
+        Field(
+            description=(
+                "Entity version number, e.g. 3; only with entity_id. Defaults "
+                "to the latest version."
+            )
+        ),
+    ] = None,
+    activity_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Activity ID to look up directly instead of an entity, e.g. "
+                "'9660001'."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Return provenance/activity metadata for a Synapse entity."""
     if entity_id is None and activity_id is None:
@@ -229,7 +256,11 @@ async def get_entity_provenance(
     siblings=("get_entity", "search_synapse"),
 )
 async def get_entity_children(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the folder or project, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> List[Dict[str, Any]]:
     """List children for Synapse container entities."""
     if not validate_synapse_id(entity_id):
@@ -260,13 +291,54 @@ async def get_entity_children(
 )
 async def search_synapse(
     ctx: Context,
-    query_term: Optional[str] = None,
-    name: Optional[str] = None,
-    entity_type: Optional[str] = None,
-    entity_types: Optional[List[str]] = None,
-    parent_id: Optional[str] = None,
-    limit: int = 20,
-    offset: int = 0,
+    query_term: Annotated[
+        Optional[str],
+        Field(description="Keyword or phrase to search for, e.g. 'brain tissue'."),
+    ] = None,
+    name: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Entity name to search for. Added to the keywords, not an exact"
+                " match; use search_entity_by_name for exact names."
+            )
+        ),
+    ] = None,
+    entity_type: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only return this entity type, e.g. 'file', 'folder', "
+                "'project', 'table' or 'dataset'."
+            )
+        ),
+    ] = None,
+    entity_types: Annotated[
+        Optional[List[str]],
+        Field(
+            description=(
+                "Only return these entity types, e.g. ['file', 'folder']. "
+                "Combined with entity_type."
+            )
+        ),
+    ] = None,
+    parent_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only return entities inside this project or folder, e.g. "
+                "syn123456."
+            )
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(description="Maximum results to return, 1-100 (default 20)."),
+    ] = 20,
+    offset: Annotated[
+        int,
+        Field(description="Number of results to skip, for paging (default 0)."),
+    ] = 0,
 ) -> Dict[str, Any]:
     """Search Synapse entities using keyword queries."""
     return await SearchService.search(
@@ -300,9 +372,19 @@ async def search_synapse(
     siblings=("get_entity_permissions", "list_entity_acl"),
 )
 async def get_entity_acl(
-    entity_id: str,
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the entity, e.g. syn123456."),
+    ],
     ctx: Context,
-    principal_id: Optional[int] = None,
+    principal_id: Annotated[
+        Optional[int],
+        Field(
+            description=(
+                "Only return the entry for this user or team ID, e.g. 3379097."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get the ACL for a Synapse entity."""
     if not validate_synapse_id(entity_id):
@@ -330,7 +412,11 @@ async def get_entity_acl(
     siblings=("get_entity_acl", "list_entity_acl"),
 )
 async def get_entity_permissions(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the entity, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get current user's permissions on a Synapse entity."""
     if not validate_synapse_id(entity_id):
@@ -358,11 +444,42 @@ async def get_entity_permissions(
     siblings=("get_entity_acl", "get_entity_permissions"),
 )
 async def list_entity_acl(
-    entity_id: str,
+    entity_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Synapse ID of the project, folder or entity to audit, e.g. "
+                "syn123456."
+            )
+        ),
+    ],
     ctx: Context,
-    recursive: bool = False,
-    include_container_content: bool = False,
-    target_entity_types: Optional[List[str]] = None,
+    recursive: Annotated[
+        bool,
+        Field(
+            description=(
+                "Also walk into child folders. Requires "
+                "include_container_content=true."
+            )
+        ),
+    ] = False,
+    include_container_content: Annotated[
+        bool,
+        Field(
+            description=(
+                "Include the ACLs of files and folders inside the container."
+            )
+        ),
+    ] = False,
+    target_entity_types: Annotated[
+        Optional[List[str]],
+        Field(
+            description=(
+                "Entity types to include, e.g. ['folder', 'file'] (the "
+                "default)."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """List all ACLs under an entity."""
     if not validate_synapse_id(entity_id):
@@ -397,7 +514,11 @@ async def list_entity_acl(
     ),
 )
 async def get_entity_schema(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the entity, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get bound JSON schema info for an entity."""
     if not validate_synapse_id(entity_id):
@@ -426,7 +547,11 @@ async def get_entity_schema(
     ),
 )
 async def get_entity_schema_derived_keys(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the entity, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get derived annotation keys from a bound schema."""
     if not validate_synapse_id(entity_id):
@@ -456,7 +581,11 @@ async def get_entity_schema_derived_keys(
     ),
 )
 async def get_entity_schema_validation_statistics(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the folder or project, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get schema validation stats for a container."""
     if not validate_synapse_id(entity_id):
@@ -485,7 +614,11 @@ async def get_entity_schema_validation_statistics(
     ),
 )
 async def get_entity_schema_invalid_validations(
-    entity_id: str, ctx: Context
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the folder or project, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> List[Dict[str, Any]]:
     """Get invalid validation results for a container."""
     if not validate_synapse_id(entity_id):
@@ -513,9 +646,20 @@ async def get_entity_schema_invalid_validations(
     siblings=("get_entity",),
 )
 async def get_link(
-    entity_id: str,
+    entity_id: Annotated[
+        str,
+        Field(description="Synapse ID of the Link entity, e.g. syn123456."),
+    ],
     ctx: Context,
-    follow_link: bool = True,
+    follow_link: Annotated[
+        bool,
+        Field(
+            description=(
+                "Return the entity the Link points to (default true); false "
+                "returns the Link itself."
+            )
+        ),
+    ] = True,
 ) -> Dict[str, Any]:
     """Resolve a Link entity."""
     if not validate_synapse_id(entity_id):
@@ -547,9 +691,23 @@ async def get_link(
     ),
 )
 async def get_wiki_page(
-    owner_id: str,
+    owner_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Synapse ID of the entity the wiki belongs to, e.g. syn123456."
+            )
+        ),
+    ],
     ctx: Context,
-    wiki_id: Optional[str] = None,
+    wiki_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Numeric wiki page ID, e.g. '123456'. Omit for the root page."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get a wiki page's content and metadata."""
     if not validate_synapse_id(owner_id):
@@ -580,10 +738,23 @@ async def get_wiki_page(
     ),
 )
 async def get_wiki_headers(
-    owner_id: str,
+    owner_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Synapse ID of the entity the wiki belongs to, e.g. syn123456."
+            )
+        ),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of pages to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum pages to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """Get the wiki table of contents for an entity."""
     if not validate_synapse_id(owner_id):
@@ -614,11 +785,27 @@ async def get_wiki_headers(
     ),
 )
 async def get_wiki_history(
-    owner_id: str,
-    wiki_id: str,
+    owner_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Synapse ID of the entity the wiki belongs to, e.g. syn123456."
+            )
+        ),
+    ],
+    wiki_id: Annotated[
+        str,
+        Field(description="Numeric wiki page ID, e.g. '123456'."),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of revisions to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum revisions to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """Get revision history of a wiki page."""
     if not validate_synapse_id(owner_id):
@@ -647,7 +834,15 @@ async def get_wiki_history(
     ),
 )
 async def get_wiki_order_hint(
-    owner_id: str, ctx: Context
+    owner_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Synapse ID of the entity the wiki belongs to, e.g. syn123456."
+            )
+        ),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get wiki page display ordering."""
     if not validate_synapse_id(owner_id):
@@ -677,8 +872,24 @@ async def get_wiki_order_hint(
 )
 async def get_team(
     ctx: Context,
-    team_id: Optional[int] = None,
-    team_name: Optional[str] = None,
+    team_id: Annotated[
+        Optional[int],
+        Field(
+            description=(
+                "Numeric team ID, e.g. 3379097. Takes precedence over "
+                "team_name."
+            )
+        ),
+    ] = None,
+    team_name: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Exact team name, e.g. 'NF-OSI Curators'. Used only when "
+                "team_id is omitted."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get a Synapse Team by ID or name."""
     return await TeamService.get_team(ctx, team_id, team_name)
@@ -705,10 +916,19 @@ async def get_team(
     ),
 )
 async def get_team_members(
-    team_id: int,
+    team_id: Annotated[
+        int,
+        Field(description="Numeric team ID, e.g. 3379097."),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of members to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum members to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List members of a Team."""
     return await TeamService.get_team_members(
@@ -737,10 +957,19 @@ async def get_team_members(
     ),
 )
 async def get_team_open_invitations(
-    team_id: int,
+    team_id: Annotated[
+        int,
+        Field(description="Numeric team ID, e.g. 3379097."),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of invitations to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum invitations to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List pending Team invitations."""
     return await TeamService.get_team_open_invitations(
@@ -769,7 +998,10 @@ async def get_team_open_invitations(
     ),
 )
 async def get_team_membership_status(
-    team_id: int, user_id: int, ctx: Context
+    team_id: Annotated[
+        int,
+        Field(description="Numeric team ID, e.g. 3379097."),
+    ], user_id: Annotated[int, Field(description='Numeric Synapse user ID, e.g. 1234567.')], ctx: Context
 ) -> Dict[str, Any]:
     """Check a user's Team membership status."""
     return await TeamService.get_team_membership_status(
@@ -795,8 +1027,24 @@ async def get_team_membership_status(
 )
 async def get_user_profile(
     ctx: Context,
-    user_id: Optional[int] = None,
-    username: Optional[str] = None,
+    user_id: Annotated[
+        Optional[int],
+        Field(
+            description=(
+                "Numeric Synapse user ID, e.g. 1234567. Omit both arguments for"
+                " your own profile."
+            )
+        ),
+    ] = None,
+    username: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Synapse username, e.g. 'janedoe'. Used only when user_id is "
+                "omitted."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get a Synapse user profile."""
     return await UserService.get_user_profile(
@@ -820,7 +1068,11 @@ async def get_user_profile(
     siblings=("get_user_profile",),
 )
 async def check_user_certified(
-    user_id: int, ctx: Context
+    user_id: Annotated[
+        int,
+        Field(description="Numeric Synapse user ID, e.g. 1234567."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Check if a user is certified."""
     return await UserService.is_user_certified(ctx, user_id)
@@ -849,8 +1101,24 @@ async def check_user_certified(
 )
 async def get_evaluation(
     ctx: Context,
-    evaluation_id: Optional[str] = None,
-    evaluation_name: Optional[str] = None,
+    evaluation_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Evaluation queue ID, e.g. '9600001'. Takes precedence over "
+                "evaluation_name."
+            )
+        ),
+    ] = None,
+    evaluation_name: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Exact evaluation queue name, e.g. 'DREAM Patient Data'. Used "
+                "only when evaluation_id is omitted."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get an Evaluation by ID or name."""
     return await EvaluationService.get_evaluation(
@@ -880,13 +1148,43 @@ async def get_evaluation(
 )
 async def list_evaluations(
     ctx: Context,
-    project_id: Optional[str] = None,
-    access_type: Optional[str] = None,
-    active_only: Optional[bool] = None,
-    available_only: bool = False,
-    evaluation_ids: Optional[List[str]] = None,
-    offset: int = 0,
-    limit: int = 20,
+    project_id: Annotated[
+        Optional[str],
+        Field(description="Only queues in this project, e.g. syn123456."),
+    ] = None,
+    access_type: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only queues on which you hold this permission, e.g. 'SUBMIT' "
+                "or 'READ'."
+            )
+        ),
+    ] = None,
+    active_only: Annotated[
+        Optional[bool],
+        Field(description="Only queues with a submission round open now."),
+    ] = None,
+    available_only: Annotated[
+        bool,
+        Field(
+            description=(
+                "Only queues you can submit to. Ignored when project_id is set."
+            )
+        ),
+    ] = False,
+    evaluation_ids: Annotated[
+        Optional[List[str]],
+        Field(description="Only these queue IDs, e.g. ['9600001', '9600002']."),
+    ] = None,
+    offset: Annotated[
+        int,
+        Field(description="Number of queues to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum queues to return (default 20)."),
+    ] = 20,
 ) -> List[Dict[str, Any]]:
     """List evaluations with filters."""
     return await EvaluationService.list_evaluations(
@@ -925,7 +1223,11 @@ async def list_evaluations(
     ),
 )
 async def get_evaluation_acl(
-    evaluation_id: str, ctx: Context
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get ACL for an Evaluation queue."""
     return await EvaluationService.get_evaluation_acl(
@@ -955,7 +1257,11 @@ async def get_evaluation_acl(
     ),
 )
 async def get_evaluation_permissions(
-    evaluation_id: str, ctx: Context
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get permissions on an Evaluation queue."""
     return await EvaluationService.get_evaluation_permissions(
@@ -983,7 +1289,11 @@ async def get_evaluation_permissions(
     ),
 )
 async def get_submission(
-    submission_id: str, ctx: Context
+    submission_id: Annotated[
+        str,
+        Field(description="Submission ID, e.g. '9722233'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get a Submission by ID."""
     return await SubmissionService.get_submission(
@@ -1021,11 +1331,28 @@ async def get_submission(
     ),
 )
 async def list_evaluation_submissions(
-    evaluation_id: str,
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
     ctx: Context,
-    status: Optional[str] = None,
-    offset: int = 0,
-    limit: int = 50,
+    status: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only include this status: OPEN, CLOSED, RECEIVED, VALIDATED, "
+                "EVALUATION_IN_PROGRESS, SCORED, INVALID, ACCEPTED or REJECTED."
+            )
+        ),
+    ] = None,
+    offset: Annotated[
+        int,
+        Field(description="Number of submissions to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum submissions to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List submissions to an Evaluation."""
     return await SubmissionService.list_evaluation_submissions(
@@ -1054,10 +1381,19 @@ async def list_evaluation_submissions(
     ),
 )
 async def list_my_submissions(
-    evaluation_id: str,
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of submissions to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum submissions to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List current user's submissions."""
     return await SubmissionService.list_my_submissions(
@@ -1086,7 +1422,11 @@ async def list_my_submissions(
     ),
 )
 async def get_submission_count(
-    evaluation_id: str, ctx: Context
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get submission count for an Evaluation."""
     return await SubmissionService.get_submission_count(
@@ -1113,7 +1453,11 @@ async def get_submission_count(
     ),
 )
 async def get_submission_status(
-    submission_id: str, ctx: Context
+    submission_id: Annotated[
+        str,
+        Field(description="Submission ID, e.g. '9722233'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get status of a Submission."""
     return await SubmissionService.get_submission_status(
@@ -1143,11 +1487,28 @@ async def get_submission_status(
     ),
 )
 async def list_submission_statuses(
-    evaluation_id: str,
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
     ctx: Context,
-    status: Optional[str] = None,
-    limit: int = 10,
-    offset: int = 0,
+    status: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only include this status: OPEN, CLOSED, RECEIVED, VALIDATED, "
+                "EVALUATION_IN_PROGRESS, SCORED, INVALID, ACCEPTED or REJECTED."
+            )
+        ),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(description="Maximum statuses to return (default 10)."),
+    ] = 10,
+    offset: Annotated[
+        int,
+        Field(description="Number of statuses to skip, for paging (default 0)."),
+    ] = 0,
 ) -> List[Dict[str, Any]]:
     """List submission statuses for an Evaluation."""
     return await SubmissionService.list_submission_statuses(
@@ -1176,11 +1537,28 @@ async def list_submission_statuses(
     ),
 )
 async def list_evaluation_submission_bundles(
-    evaluation_id: str,
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
     ctx: Context,
-    status: Optional[str] = None,
-    offset: int = 0,
-    limit: int = 50,
+    status: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Only include this status: OPEN, CLOSED, RECEIVED, VALIDATED, "
+                "EVALUATION_IN_PROGRESS, SCORED, INVALID, ACCEPTED or REJECTED."
+            )
+        ),
+    ] = None,
+    offset: Annotated[
+        int,
+        Field(description="Number of bundles to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum bundles to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List submission bundles for an Evaluation."""
     return await SubmissionService.list_evaluation_submission_bundles(
@@ -1211,10 +1589,19 @@ async def list_evaluation_submission_bundles(
     ),
 )
 async def list_my_submission_bundles(
-    evaluation_id: str,
+    evaluation_id: Annotated[
+        str,
+        Field(description="Evaluation queue ID, e.g. '9600001'."),
+    ],
     ctx: Context,
-    offset: int = 0,
-    limit: int = 50,
+    offset: Annotated[
+        int,
+        Field(description="Number of bundles to skip, for paging (default 0)."),
+    ] = 0,
+    limit: Annotated[
+        int,
+        Field(description="Maximum bundles to return (default 50)."),
+    ] = 50,
 ) -> List[Dict[str, Any]]:
     """List current user's submission bundles."""
     return await SubmissionService.list_my_submission_bundles(
@@ -1241,7 +1628,11 @@ async def list_my_submission_bundles(
     ),
 )
 async def list_curation_tasks(
-    project_id: str, ctx: Context
+    project_id: Annotated[
+        str,
+        Field(description="Synapse ID of the project, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> List[Dict[str, Any]]:
     """List all curation tasks for a given project."""
     if not validate_synapse_id(project_id):
@@ -1267,7 +1658,11 @@ async def list_curation_tasks(
     ),
 )
 async def get_curation_task(
-    task_id: int, ctx: Context
+    task_id: Annotated[
+        int,
+        Field(description="Numeric curation task ID, e.g. 42."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get a specific curation task by its task ID."""
     return await CurationTaskService.get_task(ctx, task_id)
@@ -1292,7 +1687,11 @@ async def get_curation_task(
     ),
 )
 async def get_curation_task_resources(
-    task_id: int, ctx: Context
+    task_id: Annotated[
+        int,
+        Field(description="Numeric curation task ID, e.g. 42."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get resources associated with a curation task."""
     return await CurationTaskService.get_task_resources(
@@ -1309,9 +1708,8 @@ async def get_curation_task_resources(
     description=(
         "Use this when the user wants a Synapse JSON Schema "
         "Organization (namespace that owns a set of JSON "
-        "schemas / data models) by name or numeric ID. "
-        "Organization name example: 'org.sagebionetworks'. "
-        "Organization ID example: 42."
+        "schemas / data models) by name. "
+        "Organization name example: 'org.sagebionetworks'."
     ),
     synonyms=_SCHEMA_SYNONYMS + ("namespace", "owner"),
     siblings=(
@@ -1320,7 +1718,11 @@ async def get_curation_task_resources(
     ),
 )
 async def get_schema_organization(
-    organization_name: str, ctx: Context
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get a Schema Organization by name."""
     return await SchemaOrganizationService.get_schema_organization(
@@ -1344,7 +1746,11 @@ async def get_schema_organization(
     siblings=("get_schema_organization",),
 )
 async def get_schema_organization_acl(
-    organization_name: str, ctx: Context
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Get ACL for a Schema Organization."""
     return await SchemaOrganizationService.get_schema_organization_acl(
@@ -1376,9 +1782,20 @@ async def get_schema_organization_acl(
     ),
 )
 async def list_json_schemas(
-    organization_name: str,
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
     ctx: Context,
-    next_page_token: Optional[str] = None,
+    next_page_token: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "next_page_token from the previous response; omit for the first"
+                " page."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """List schemas in an organization (token-paginated)."""
     return await SchemaOrganizationService.list_json_schemas(
@@ -1397,7 +1814,7 @@ async def list_json_schemas(
         "specific Synapse JSON Schema (data model, "
         "validation contract). Organization name example: "
         "'org.sagebionetworks'. Schema name example: "
-        "'myDataset-1.0.0'."
+        "'myDataset' (without the version)."
     ),
     synonyms=_SCHEMA_SYNONYMS,
     siblings=(
@@ -1407,8 +1824,14 @@ async def list_json_schemas(
     ),
 )
 async def get_json_schema(
-    organization_name: str,
-    schema_name: str,
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
+    schema_name: Annotated[
+        str,
+        Field(description="Schema name without the version, e.g. 'myDataset'."),
+    ],
     ctx: Context,
 ) -> Dict[str, Any]:
     """Get metadata for a JSON Schema."""
@@ -1428,7 +1851,8 @@ async def get_json_schema(
         "of a Synapse JSON Schema — the actual data model / "
         "validation rules. Organization name example: "
         "'org.sagebionetworks'. Schema name example: "
-        "'myDataset-1.0.0'."
+        "'myDataset' (without the version). Version example: "
+        "'1.0.0'; omit for the latest."
     ),
     synonyms=_SCHEMA_SYNONYMS + ("body", "document", "raw"),
     siblings=(
@@ -1437,10 +1861,24 @@ async def get_json_schema(
     ),
 )
 async def get_json_schema_body(
-    organization_name: str,
-    schema_name: str,
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
+    schema_name: Annotated[
+        str,
+        Field(description="Schema name without the version, e.g. 'myDataset'."),
+    ],
     ctx: Context,
-    version: Optional[str] = None,
+    version: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Semantic version, e.g. '1.0.0'. Defaults to the latest "
+                "version."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Get the raw JSON schema document."""
     return await SchemaOrganizationService.get_json_schema_body(
@@ -1460,7 +1898,7 @@ async def get_json_schema_body(
         "like list_json_schemas: pass the returned "
         "``next_page_token`` back to fetch the next page. "
         "Organization name example: 'org.sagebionetworks'. "
-        "Schema name example: 'myDataset-1.0.0'."
+        "Schema name example: 'myDataset' (without the version)."
     ),
     synonyms=_SCHEMA_SYNONYMS + ("versions", "releases"),
     siblings=(
@@ -1469,10 +1907,24 @@ async def get_json_schema_body(
     ),
 )
 async def list_json_schema_versions(
-    organization_name: str,
-    schema_name: str,
+    organization_name: Annotated[
+        str,
+        Field(description="Schema organization name, e.g. 'org.sagebionetworks'."),
+    ],
+    schema_name: Annotated[
+        str,
+        Field(description="Schema name without the version, e.g. 'myDataset'."),
+    ],
     ctx: Context,
-    next_page_token: Optional[str] = None,
+    next_page_token: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "next_page_token from the previous response; omit for the first"
+                " page."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """List versions of a JSON Schema (token-paginated)."""
     return await SchemaOrganizationService.list_json_schema_versions(
@@ -1506,11 +1958,39 @@ async def list_json_schema_versions(
     siblings=(),
 )
 async def list_form_data(
-    group_id: str,
+    group_id: Annotated[
+        str,
+        Field(description="Numeric form group ID, e.g. '42'."),
+    ],
     ctx: Context,
-    filter_by_state: Optional[List[str]] = None,
-    as_reviewer: bool = False,
-    next_page_token: Optional[str] = None,
+    filter_by_state: Annotated[
+        Optional[List[str]],
+        Field(
+            description=(
+                "Only these states, e.g. ['submitted_waiting_for_review']. "
+                "Values: waiting_for_submission, submitted_waiting_for_review, "
+                "accepted, rejected."
+            )
+        ),
+    ] = None,
+    as_reviewer: Annotated[
+        bool,
+        Field(
+            description=(
+                "List submissions you can review instead of your own (default "
+                "false)."
+            )
+        ),
+    ] = False,
+    next_page_token: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "next_page_token from the previous response; omit for the first"
+                " page."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """List form submissions for a FormGroup (token-paginated)."""
     return await FormService.list_form_data(
@@ -1548,9 +2028,20 @@ async def list_form_data(
     siblings=("search_synapse", "check_synapse_id"),
 )
 async def search_entity_by_name(
-    name: str,
+    name: Annotated[
+        str,
+        Field(description="Exact, case-sensitive entity name, e.g. 'sample.csv'."),
+    ],
     ctx: Context,
-    parent_id: Optional[str] = None,
+    parent_id: Annotated[
+        Optional[str],
+        Field(
+            description=(
+                "Synapse ID of the folder or project to look in, e.g. "
+                "syn123456. Omit to look up a project by name."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Find an entity's Synapse ID by exact name and parent."""
     return await UtilityService.find_entity_id(
@@ -1581,7 +2072,11 @@ async def search_entity_by_name(
     siblings=("get_entity", "search_entity_by_name"),
 )
 async def check_synapse_id(
-    syn_id: str, ctx: Context
+    syn_id: Annotated[
+        str,
+        Field(description="The Synapse ID to check, e.g. syn123456."),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Validate whether a Synapse ID exists."""
     return await UtilityService.is_synapse_id(ctx, syn_id)
@@ -1604,7 +2099,16 @@ async def check_synapse_id(
     siblings=("search_synapse", "search_entity_by_name"),
 )
 async def search_entities_by_md5(
-    md5: str, ctx: Context
+    md5: Annotated[
+        str,
+        Field(
+            description=(
+                "32-character hex MD5 checksum, e.g. "
+                "'9e107d9d372bb6826bd81d3542a419d6'."
+            )
+        ),
+    ],
+    ctx: Context,
 ) -> Dict[str, Any]:
     """Find entities by MD5 hash."""
     return await UtilityService.md5_query(ctx, md5)
@@ -1668,7 +2172,11 @@ async def create_entity(
     ] = None,
     scope_ids: Annotated[
         Optional[List[str]],
-        Field(description="Container IDs an entityview scopes over, e.g. ['syn123456']."),
+        Field(
+            description=(
+                "Container IDs an entityview scopes over, e.g. ['syn123456']."
+            )
+        ),
     ] = None,
     target_id: Annotated[
         Optional[str],
@@ -1740,7 +2248,7 @@ async def create_entity(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Update Entity",
     description=(
@@ -1811,7 +2319,11 @@ async def update_entity(
     ] = UNSET,
     scope_ids: Annotated[
         Optional[List[str]],
-        Field(description="Container IDs an entityview scopes over, e.g. ['syn123456']."),
+        Field(
+            description=(
+                "Container IDs an entityview scopes over, e.g. ['syn123456']."
+            )
+        ),
     ] = UNSET,
     view_type_mask: Annotated[
         Optional[List[ViewScopeType]],
@@ -1904,7 +2416,7 @@ async def delete_entity(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Set Entity ACL",
     description=(
@@ -1980,7 +2492,7 @@ async def delete_entity_acl(
 @service_tool(
     mcp,
     service="schema",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse entity",
     title="Bind Entity Schema",
     description=(
@@ -2054,7 +2566,7 @@ async def delete_entity_schema(
 @service_tool(
     mcp,
     service="entity",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse table",
     title="Update Columns",
     description=(
@@ -2278,7 +2790,7 @@ async def create_evaluation(
 @service_tool(
     mcp,
     service="evaluation",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse evaluation",
     title="Update Evaluation",
     description=(
@@ -2342,7 +2854,7 @@ async def delete_evaluation(
 @service_tool(
     mcp,
     service="evaluation",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse evaluation",
     title="Update Evaluation ACL",
     description=(
@@ -2424,7 +2936,7 @@ async def submit_to_evaluation(
 @service_tool(
     mcp,
     service="submission",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse submission",
     title="Update Submission Status",
     description=(
@@ -2521,7 +3033,7 @@ async def delete_organization(
 @service_tool(
     mcp,
     service="organization",
-    operation="write",
+    operation="destructive",
     synapse_object="Synapse Organization",
     title="Update Organization ACL",
     description=(
@@ -2715,7 +3227,12 @@ async def create_curation_task(
 async def create_record_based_curation_task(
     folder_id: Annotated[
         str,
-        Field(description="Folder Synapse ID that will hold the RecordSet, e.g. syn123456."),
+        Field(
+            description=(
+                "Folder Synapse ID that will hold the RecordSet, e.g. "
+                "syn123456."
+            )
+        ),
     ],
     record_set_name: Annotated[
         str, Field(description="Name for the new RecordSet entity.")
@@ -2815,26 +3332,3 @@ async def delete_curation_task(
 ) -> Dict[str, Any]:
     """Delete a curation task by ID."""
     return await CurationTaskService.delete_task(ctx, task_id)
-
-
-# Applied after all tools are registered so the transform has the full
-# catalog to index. The LLM's default view becomes the two pinned tools
-# plus the synthetic ``search_tools`` / ``call_read_tool`` / ``call_write_tool``
-# trio; every other tool is reached by calling ``search_tools`` with a
-# natural-language query and then invoking ``call_read_tool`` (reads) or
-# ``call_write_tool`` (writes/deletes). The split lets clients that gate by
-# tool name allow reads while withholding writes.
-
-
-def _configure_discovery_transforms() -> None:
-    """Register the split-proxy BM25 search transform on the live server."""
-    mcp.add_transform(
-        SplitCallTransform(
-            max_results=7,
-            always_visible=["search_synapse", "get_entity"],
-            call_tool_name="call_read_tool",
-        )
-    )
-
-
-_configure_discovery_transforms()

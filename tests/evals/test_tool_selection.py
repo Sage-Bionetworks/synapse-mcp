@@ -1,8 +1,16 @@
 """Tool-selection eval: rank Synapse MCP tools against natural-language queries.
 
-Drives the FastMCP BM25 index directly (no LLM in the loop) so we can
-measure whether tool names, descriptions, synonyms, and siblings set up
-the ranking the LLM will ultimately see.
+The server lists every tool directly, so the LLM reads the whole catalog
+and there is no server-side search at runtime. This eval still ranks the
+catalog with FastMCP's BM25 index (no LLM in the loop) as a cheap check on
+description quality: if a realistic query doesn't put the right tool in
+the top 3 on keywords alone, its name, description, synonyms, or siblings
+are probably unclear to a model too. Clients that search tools on their
+side (e.g. Claude Code's tool search) also rank on these words.
+
+Write queries carry the details a user would give (the new name, the
+column type) so the same fixtures work for an LLM-in-the-loop run, where
+an underspecified request makes the model ask instead of calling a tool.
 
 Run with:
     uv run pytest tests/evals/test_tool_selection.py -v
@@ -127,18 +135,18 @@ QUERY_FIXTURES: List[Tuple[str, str]] = [
     ("create a new folder inside syn100", "create_entity"),
     ("create a new synapse project entity called My Study", "create_entity"),
     ("create a record set entity from file handle 123 in syn100", "create_entity"),
-    ("rename syn123 to a better name", "update_entity"),
-    ("set annotations on syn456", "update_entity"),
+    ("rename syn123 to RNA-seq cohort A", "update_entity"),
+    ("set annotations assay=RNA-seq on syn456", "update_entity"),
     ("move syn123 into folder syn200", "update_entity"),
     ("delete entity syn999", "delete_entity"),
     ("share syn123 with user 3379097 giving them download access", "update_entity_acl"),
     ("stop syn123 having its own sharing and inherit from parent", "delete_entity_acl"),
     ("attach the JSON schema my.org-MySchema-1.0.0 to syn123", "update_entity_schema"),
     ("remove the bound schema from syn123", "delete_entity_schema"),
-    ("add a column to table syn123", "update_columns"),
-    ("rename a column in table syn123", "update_columns"),
+    ("add an INTEGER column named age to table syn123", "update_columns"),
+    ("rename column dx to diagnosis in table syn123", "update_columns"),
     ("reorder the columns on view syn123", "update_columns"),
-    ("set the provenance on syn123", "update_entity"),
+    ("set the provenance on syn123 to say it was derived from syn99", "update_entity"),
     ("point link syn123 at a different target entity", "update_entity"),
     # team writes
     ("create a new team called My Collaborators", "create_team"),
@@ -146,7 +154,7 @@ QUERY_FIXTURES: List[Tuple[str, str]] = [
     ("invite user jane.doe to team 3379097", "create_team_invitation"),
     # evaluation writes
     ("create a new challenge queue on project syn100", "create_evaluation"),
-    ("rename evaluation queue 9600001", "update_evaluation"),
+    ("rename evaluation queue 9600001 to DREAM Round 2", "update_evaluation"),
     ("delete the evaluation queue 9600001", "delete_evaluation"),
     ("grant user 3379097 permission to submit to queue 9600001", "update_evaluation_acl"),
     # submission writes
@@ -173,12 +181,7 @@ QUERY_FIXTURES: List[Tuple[str, str]] = [
 
 
 async def _build_index() -> Tuple[_BM25Index, list]:
-    # ``_list_tools`` returns the raw tool catalog before visibility /
-    # BM25 transforms run — which is exactly what the BM25 index itself
-    # consumes at runtime (it sees the pre-filter list). Calling
-    # ``list_tools`` here would return only the always-visible +
-    # synthetic search tools.
-    tools = await mcp._list_tools()
+    tools = await mcp.list_tools()
     index = _BM25Index()
     docs = [_extract_searchable_text(t) for t in tools]
     index.build(docs)

@@ -73,6 +73,29 @@ class SessionAwareOAuthProxy(OAuthProxy):
             type(self._client_registry).__name__,
         )
 
+    async def authorize(self, client, params) -> str:
+        """Log what each client sends when it starts signing in."""
+        self._log_sign_in(client, params, params.scopes)
+        return await super().authorize(client, params)
+
+    def _log_sign_in(self, client, params, scopes_to_synapse) -> None:
+        """Record how a client signs in: its redirect, resource and scopes.
+
+        These are the values that decide which tools a client gets, and they
+        differ by client, so they are logged at INFO. Nothing secret is logged.
+        """
+        none = "(none)"
+        logger.info(
+            "Sign-in started: client_id=%s client_name=%s redirect_uri=%s "
+            "resource=%s scopes_requested=%s scopes_to_synapse=%s",
+            client.client_id,
+            getattr(client, "client_name", None) or none,
+            params.redirect_uri,
+            getattr(params, "resource", None) or none,
+            " ".join(params.scopes or []) or none,
+            " ".join(scopes_to_synapse or self.required_scopes or []) or none,
+        )
+
     def _registration_to_proxy_client(self, record: ClientRegistration) -> ProxyDCRClient:
         """Build a ProxyDCRClient from a persisted ClientRegistration."""
         default_grants = ["authorization_code", "refresh_token"]
