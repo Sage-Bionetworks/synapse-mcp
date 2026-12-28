@@ -200,3 +200,63 @@ async def test_get_client_falls_back_to_registry(monkeypatch):
     assert result.client_id == "persisted-client"
 
     assert await proxy.get_client("nonexistent") is None
+
+
+def _sign_in_params(**overrides):
+    from mcp.server.auth.provider import AuthorizationParams
+
+    fields = dict(
+        state="s", scopes=["openid", "view", "modify"], code_challenge="c",
+        redirect_uri="https://chatgpt.com/connector/oauth/callback",
+        redirect_uri_provided_explicitly=True,
+        resource="http://localhost/mcp",
+    )
+    fields.update(overrides)
+    return AuthorizationParams(**fields)
+
+
+@pytest.mark.anyio
+async def test_sign_in_is_logged_at_info(monkeypatch, caplog):
+    """Staging needs one log line per sign-in showing what the client sent."""
+    proxy = build_proxy(monkeypatch, FakeRegistry())
+
+    async def fake_authorize(self, client, params):
+        return "https://auth/next"
+
+    monkeypatch.setattr(OAuthProxy, "authorize", fake_authorize)
+    client = SimpleNamespace(client_id="abc123", client_name="ChatGPT")
+
+    with caplog.at_level("INFO", logger="synapse_mcp.oauth"):
+        assert await proxy.authorize(client, _sign_in_params()) == "https://auth/next"
+
+    [message] = [r.getMessage() for r in caplog.records
+                 if r.getMessage().startswith("Sign-in started")]
+    assert "client_id=abc123" in message
+    assert "client_name=ChatGPT" in message
+    assert "redirect_uri=https://chatgpt.com/connector/oauth/callback" in message
+    assert "resource=http://localhost/mcp" in message
+    assert "scopes_requested=openid view modify" in message
+    assert "scopes_to_synapse=openid view modify" in message
+
+
+@pytest.mark.anyio
+async def test_sign_in_log_shows_a_missing_resource_and_default_scopes(monkeypatch, caplog):
+    proxy = build_proxy(
+        monkeypatch, FakeRegistry(),
+        token_verifier=SimpleNamespace(required_scopes=["openid", "view"]))
+
+    async def fake_authorize(self, client, params):
+        return "https://auth/next"
+
+    monkeypatch.setattr(OAuthProxy, "authorize", fake_authorize)
+    client = SimpleNamespace(client_id="abc123", client_name=None)
+
+    with caplog.at_level("INFO", logger="synapse_mcp.oauth"):
+        await proxy.authorize(client, _sign_in_params(resource=None, scopes=None))
+
+    [message] = [r.getMessage() for r in caplog.records
+                 if r.getMessage().startswith("Sign-in started")]
+    assert "client_name=(none)" in message
+    assert "resource=(none)" in message
+    assert "scopes_requested=(none)" in message
+    assert "scopes_to_synapse=openid view" in message

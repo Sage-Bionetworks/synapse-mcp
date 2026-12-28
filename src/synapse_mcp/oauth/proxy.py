@@ -9,7 +9,7 @@ from fastmcp.server.auth import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
 from fastmcp.utilities.ui import create_secure_html_response
 from mcp.server.auth.provider import OAuthClientInformationFull
-from pydantic import AnyUrl, TypeAdapter
+from pydantic import AnyHttpUrl, AnyUrl, TypeAdapter
 
 from .client_registry import (
     ClientRegistration,
@@ -68,9 +68,67 @@ class SessionAwareOAuthProxy(OAuthProxy):
         super().__init__(*args, **kwargs)
         self._client_registry = create_client_registry(os.environ)
         self._static_registrations = load_static_registrations()
+        # Second addresses this server accepts, each mapped to the exact
+        # scopes a sign-in for it is granted.
+        self._extra_resources: dict[str, list[str]] = {}
         logger.debug(
             "SessionAwareOAuthProxy initialized with client registry %s",
             type(self._client_registry).__name__,
+        )
+
+    def accept_resource_path(self, path: str, scopes: list[str]) -> AnyHttpUrl:
+        """Let clients sign in for a second address of this same server.
+
+        Returns the full URL of that address. A sign-in for it is granted
+        exactly ``scopes``, whatever the client asks for, so Synapse never
+        issues more than that.
+
+        Tokens keep the audience of the main address, so a token from that
+        sign-in is also valid at the main address, still limited to
+        ``scopes``. The second address's tool list limits what that address
+        offers, not what the token can reach.
+        """
+        url = self._get_resource_url(path)
+        self._extra_resources[str(url).rstrip("/")] = list(scopes)
+        return url
+
+    async def authorize(self, client, params) -> str:
+        """Treat an accepted second address as the main one (RFC 8707).
+
+        A sign-in for a second address gets that address's scopes in place of
+        the requested ones. FastMCP sends the transaction's scopes to Synapse,
+        so this is what Synapse grants, and a refresh can't widen it.
+        """
+        requested = params
+        resource = getattr(params, "resource", None)
+        if resource:
+            # Clients may add a query string; FastMCP ignores it as well.
+            url = urlparse(str(resource))._replace(params="", query="", fragment="")
+            scopes = self._extra_resources.get(urlunparse(url).rstrip("/"))
+            if scopes is not None:
+                params = params.model_copy(update={
+                    "resource": str(self._resource_url),
+                    "scopes": list(scopes),
+                })
+        self._log_sign_in(client, requested, params.scopes)
+        return await super().authorize(client, params)
+
+    def _log_sign_in(self, client, params, scopes_to_synapse) -> None:
+        """Record how a client signs in: its redirect, resource and scopes.
+
+        These are the values that decide which tools a client gets, and they
+        differ by client, so they are logged at INFO. Nothing secret is logged.
+        """
+        none = "(none)"
+        logger.info(
+            "Sign-in started: client_id=%s client_name=%s redirect_uri=%s "
+            "resource=%s scopes_requested=%s scopes_to_synapse=%s",
+            client.client_id,
+            getattr(client, "client_name", None) or none,
+            params.redirect_uri,
+            getattr(params, "resource", None) or none,
+            " ".join(params.scopes or []) or none,
+            " ".join(scopes_to_synapse or self.required_scopes or []) or none,
         )
 
     def _registration_to_proxy_client(self, record: ClientRegistration) -> ProxyDCRClient:
