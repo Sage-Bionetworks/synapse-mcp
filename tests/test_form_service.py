@@ -5,11 +5,12 @@ import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 from synapseclient.models.mixins.form import StateEnum
 
 from synapse_mcp import mcp
 from synapse_mcp.connection_auth import ConnectionAuthError
+from synapse_mcp.discovery import SplitCallTransform
 from synapse_mcp.services.form_service import FormService
 
 pytestmark = pytest.mark.anyio("asyncio")
@@ -32,6 +33,22 @@ def _empty_page_client():
         return_value={"page": [], "nextPageToken": None}
     )
     return client
+
+
+async def _proxy_server():
+    """Serve the registered list_form_data behind call_read_tool, without auth.
+
+    The global app turns on OAuth when its credentials are exported, and an
+    in-memory call carries no bearer token, so it would be rejected before it
+    reached the tool.
+    """
+    tools = {t.name: t for t in await mcp._list_tools()}
+    server = FastMCP("list-form-data-proxy-test")
+    server.add_tool(tools["list_form_data"])
+    server.add_transform(
+        SplitCallTransform(max_results=7, call_tool_name="call_read_tool")
+    )
+    return server
 
 
 def _sent(client):
@@ -303,7 +320,7 @@ class TestListFormDataStates:
     ):
         client = mock_get_client.return_value = _empty_page_client()
 
-        async with Client(mcp) as mcp_client:
+        async with Client(await _proxy_server()) as mcp_client:
             await mcp_client.call_tool(
                 "call_read_tool",
                 {
