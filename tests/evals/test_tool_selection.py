@@ -79,6 +79,7 @@ QUERY_FIXTURES: List[Tuple[str, str]] = [
     # search
     ("find all files with cancer_type=glioma", "search_synapse"),
     ("search for tables about brain tissue", "search_synapse"),
+    ("search for files about glioma inside this folder", "search_synapse"),
     # wiki
     ("show me the readme for this project syn100", "get_wiki_page"),
     ("what documentation pages are in syn200's wiki", "get_wiki_headers"),

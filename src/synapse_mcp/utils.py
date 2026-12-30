@@ -8,11 +8,13 @@ def validate_synapse_id(entity_id: str) -> bool:
         entity_id: The Synapse ID to validate.
 
     Returns:
-        True if the ID matches ``syn\\d+`` format.
+        True if the ID is ``syn`` followed by one or more ASCII digits.
     """
     if not entity_id.startswith("syn"):
         return False
-    return entity_id[3:].isdigit()
+    suffix = entity_id[3:]
+    # str.isdigit() alone accepts non-ASCII digits such as "²" or "٣".
+    return suffix.isascii() and suffix.isdigit()
 
 
 def mask_token(

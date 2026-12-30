@@ -111,11 +111,12 @@ def main():
     for child in children:
         print(f"- {child.get('name', 'Unknown')} ({child.get('id', 'Unknown')})")
     
-    # Example 4: Search for files in the project
-    print("\nSearching for files...")
+    # Example 4: Search for files directly under the project
+    # (parent_id matches direct children only, not deeper descendants)
+    print("\nSearching for files directly under the project...")
     search_response = client.use_tool(
         "search_synapse",
-        {"entity_type": "file", "query_term": project_id, "limit": 5},
+        {"entity_type": "file", "parent_id": project_id, "limit": 5},
     )
     hits = search_response.get("hits", []) if isinstance(search_response, dict) else []
     print(f"Found {search_response.get('found', 0)} matching files (showing {len(hits)})")

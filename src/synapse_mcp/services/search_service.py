@@ -51,7 +51,10 @@ class SearchService:
             entity_type: Single entity type filter
                 (e.g. ``"project"``).
             entity_types: List of entity type filters.
-            parent_id: Synapse ID to scope search under.
+            parent_id: Synapse ID (``syn`` prefix) of the
+                container to scope the search to. Synapse
+                matches direct children only, not deeper
+                descendants.
             limit: Max results (1--100, default 20).
             offset: Pagination offset (default 0).
 
@@ -93,7 +96,9 @@ class SearchService:
                 boolean_query.append({"key": "node_type", "value": normalized})
 
             if parent_id:
-                boolean_query.append({"key": "path", "value": parent_id})
+                # /search matches nothing on "path"; "parent_id" with the
+                # syn prefix matches the container's direct children.
+                boolean_query.append({"key": "parent_id", "value": parent_id})
 
             if boolean_query:
                 request_payload["booleanQuery"] = boolean_query
