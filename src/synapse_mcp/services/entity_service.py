@@ -192,7 +192,7 @@ class EntityService:
         """
         body: Dict[str, Any] = {
             "parentId": entity_id,
-            "includeTypes": list(_CHILD_ENTITY_TYPES),
+            "includeTypes": _CHILD_ENTITY_TYPES,
         }
         if next_page_token is not None:
             body["nextPageToken"] = next_page_token
@@ -200,10 +200,11 @@ class EntityService:
             response = await client.rest_post_async(
                 uri="/entity/children", body=json.dumps(body)
             )
-            results: List[Dict[str, Any]] = [
-                serialize_model({**header, "parentId": entity_id})
-                for header in response.get("page", [])
-            ]
+            results: List[Dict[str, Any]] = []
+            for header in response.get("page", []):
+                child = serialize_model(header)
+                child["parentId"] = entity_id
+                results.append(child)
             return {
                 "entity_id": entity_id,
                 "results": results,

@@ -116,7 +116,7 @@ def main():
         children.extend(page["results"])
         if not page.get("next_page_token"):
             break
-        params = {"entity_id": project_id, "next_page_token": page["next_page_token"]}
+        params["next_page_token"] = page["next_page_token"]
     print(f"Found {len(children)} children")
     for child in children:
         print(f"- {child.get('name', 'Unknown')} ({child.get('id', 'Unknown')})")

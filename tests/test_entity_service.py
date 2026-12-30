@@ -2,7 +2,7 @@
 
 Verifies entity get, annotations, children, ACL,
 and permissions operations using the new SDK patterns
-(operations.get_async, Folder.walk_async, etc.).
+(operations.get_async, a single paged rest_post_async, etc.).
 """
 
 import json
@@ -223,18 +223,11 @@ class TestGetChildren:
 
         result = await EntityService.get_children(MagicMock(), "syn789")
 
-        expected = {
-            "syn100": ("Folder1", "org.sagebionetworks.repo.model.Folder"),
-            "syn101": ("File1", "org.sagebionetworks.repo.model.FileEntity"),
-            "syn102": ("Table1", "org.sagebionetworks.repo.model.table.TableEntity"),
-            "syn103": ("View1", "org.sagebionetworks.repo.model.table.EntityView"),
-            "syn104": ("repo1", "org.sagebionetworks.repo.model.docker.DockerRepository"),
-        }
-        assert {c["id"]: (c["name"], c["type"]) for c in result["results"]} == expected
-        for child in result["results"]:
-            assert child["parentId"] == "syn789"
-            assert "columns" not in child
-            assert "columnIds" not in child
+        # Each child is exactly Synapse's header plus parentId: no extra
+        # keys (such as table or view columns), in the order Synapse sent.
+        assert result["results"] == [
+            {**header, "parentId": "syn789"} for header in PAGE_1 + PAGE_2
+        ]
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_any_container_when_listed_then_every_child_type_is_requested(
