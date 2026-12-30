@@ -1493,14 +1493,15 @@ async def list_json_schema_versions(
         "filter by state (valid filter_by_state values: "
         "'waiting_for_submission', "
         "'submitted_waiting_for_review', 'accepted', "
-        "'rejected'). When as_reviewer=True the caller lists "
+        "'rejected'), in upper or lower case; omit it to get "
+        "every state allowed. When as_reviewer=True the caller lists "
         "submissions they can review "
         "('waiting_for_submission' is not allowed in this "
         "mode); when False (default) lists submissions the "
         "caller owns. Token-paginated: response includes "
-        "``next_page_token``; pass it back to fetch the next "
-        "page (null on final page). Form group ID example: "
-        "'42'."
+        "``next_page_token``; pass it back with the same filters "
+        "to fetch the next page (null on final page). Form group "
+        "ID example: '42'."
     ),
     synonyms=("form", "survey", "intake", "questionnaire"),
     siblings=(),

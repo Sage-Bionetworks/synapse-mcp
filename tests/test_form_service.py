@@ -1,10 +1,13 @@
 """Tests for FormService."""
 
 import json
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from synapseclient.models.mixins.form import StateEnum
 
+from synapse_mcp import mcp
 from synapse_mcp.connection_auth import ConnectionAuthError
 from synapse_mcp.services.form_service import FormService
 
@@ -17,6 +20,24 @@ def anyio_backend():
 
 
 TS = "synapse_mcp.services.tool_service"
+
+REVIEWER_STATES = ["SUBMITTED_WAITING_FOR_REVIEW", "ACCEPTED", "REJECTED"]
+OWNER_STATES = ["WAITING_FOR_SUBMISSION", *REVIEWER_STATES]
+
+
+def _empty_page_client():
+    client = MagicMock()
+    client.rest_post_async = AsyncMock(
+        return_value={"page": [], "nextPageToken": None}
+    )
+    return client
+
+
+def _sent(client):
+    """Return the URI and decoded body of the single POST that was made."""
+    client.rest_post_async.assert_awaited_once()
+    kwargs = client.rest_post_async.call_args.kwargs
+    return kwargs["uri"], json.loads(kwargs["body"])
 
 
 class TestListFormData:
@@ -49,7 +70,7 @@ class TestListFormData:
         assert [r["formDataId"] for r in result["results"]] == ["fd-1", "fd-2"]
         assert client.rest_post_async.call_args.kwargs["uri"] == "/form/data/list"
         body = json.loads(client.rest_post_async.call_args.kwargs["body"])
-        assert body == {"groupId": "9", "filterByState": []}
+        assert body == {"groupId": "9", "filterByState": OWNER_STATES}
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_filter_and_reviewer_when_listed_then_routes_to_reviewer(
@@ -79,8 +100,8 @@ class TestListFormData:
         assert body == {
             "groupId": "9",
             "filterByState": [
-                "submitted_waiting_for_review",
-                "accepted",
+                "SUBMITTED_WAITING_FOR_REVIEW",
+                "ACCEPTED",
             ],
         }
 
@@ -105,7 +126,7 @@ class TestListFormData:
         body = json.loads(client.rest_post_async.call_args.kwargs["body"])
         assert body == {
             "groupId": "9",
-            "filterByState": [],
+            "filterByState": OWNER_STATES,
             "nextPageToken": "fd-tok-2",
         }
         assert result["next_page_token"] is None
@@ -128,3 +149,150 @@ class TestListFormData:
         assert isinstance(result, dict)
         assert "Authentication required" in result["error"]
         assert result["group_id"] == "9"
+
+
+class TestListFormDataStates:
+    @pytest.mark.parametrize("change_case", [str.lower, str.upper])
+    @pytest.mark.parametrize(
+        "as_reviewer, uri, state",
+        [(False, "/form/data/list", s) for s in OWNER_STATES]
+        + [(True, "/form/data/list/reviewer", s) for s in REVIEWER_STATES],
+    )
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_valid_state_in_either_case_then_sends_uppercase(
+        self, mock_get_client, as_reviewer, uri, state, change_case
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        await FormService.list_form_data(
+            MagicMock(),
+            group_id="9",
+            filter_by_state=[change_case(state)],
+            as_reviewer=as_reviewer,
+        )
+
+        assert _sent(client) == (
+            uri, {"groupId": "9", "filterByState": [state]}
+        )
+
+    @pytest.mark.parametrize("change_case", [str.lower, str.upper])
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_filter_and_token_as_reviewer_then_sends_both_in_order(
+        self, mock_get_client, change_case
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        await FormService.list_form_data(
+            MagicMock(),
+            group_id="9",
+            filter_by_state=[change_case("REJECTED"), change_case("ACCEPTED")],
+            as_reviewer=True,
+            next_page_token="fd-tok-2",
+        )
+
+        assert _sent(client) == (
+            "/form/data/list/reviewer",
+            {
+                "groupId": "9",
+                "filterByState": ["REJECTED", "ACCEPTED"],
+                "nextPageToken": "fd-tok-2",
+            },
+        )
+
+    @pytest.mark.parametrize("no_filter", [None, []])
+    @pytest.mark.parametrize(
+        "as_reviewer, uri, states",
+        [
+            (False, "/form/data/list", OWNER_STATES),
+            (True, "/form/data/list/reviewer", REVIEWER_STATES),
+        ],
+    )
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_no_filter_then_sends_every_state_for_the_mode(
+        self, mock_get_client, as_reviewer, uri, states, no_filter
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        await FormService.list_form_data(
+            MagicMock(),
+            group_id="9",
+            filter_by_state=no_filter,
+            as_reviewer=as_reviewer,
+        )
+
+        assert _sent(client) == (
+            uri, {"groupId": "9", "filterByState": states}
+        )
+
+    @pytest.mark.parametrize(
+        "state", ["waiting_for_submission", "WAITING_FOR_SUBMISSION"]
+    )
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_waiting_for_submission_as_reviewer_then_errors(
+        self, mock_get_client, state
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        result = await FormService.list_form_data(
+            MagicMock(),
+            group_id="9",
+            filter_by_state=[state],
+            as_reviewer=True,
+        )
+
+        assert result == {
+            "error": (
+                f"State '{state}' is not allowed when as_reviewer=True. "
+                "Valid values: submitted_waiting_for_review, accepted, "
+                "rejected"
+            ),
+            "error_type": "ValueError",
+            "group_id": "9",
+            "as_reviewer": True,
+        }
+        client.rest_post_async.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "as_reviewer, valid",
+        [
+            (
+                False,
+                "waiting_for_submission, submitted_waiting_for_review, "
+                "accepted, rejected",
+            ),
+            (True, "submitted_waiting_for_review, accepted, rejected"),
+        ],
+    )
+    @pytest.mark.parametrize("states", [["bogus"], ["accepted", "bogus"]])
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_unknown_state_then_error_lists_valid_values(
+        self, mock_get_client, states, as_reviewer, valid
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        result = await FormService.list_form_data(
+            MagicMock(),
+            group_id="9",
+            filter_by_state=states,
+            as_reviewer=as_reviewer,
+        )
+
+        assert result == {
+            "error": f"Unknown state 'bogus'. Valid values: {valid}",
+            "error_type": "ValueError",
+            "group_id": "9",
+            "as_reviewer": as_reviewer,
+        }
+        client.rest_post_async.assert_not_awaited()
+
+    async def test_tool_description_documents_every_state(self):
+        # The states are prose in the tool description, so pin them to
+        # the SDK enum the service validates against.
+        tools = {t.name: t for t in await mcp._list_tools()}
+        description = tools["list_form_data"].description
+        documented = description.split("filter_by_state values: ")[1]
+        documented = documented.split(")")[0]
+
+        assert re.findall(r"'(\w+)'", documented) == [
+            state.value.lower() for state in StateEnum
+        ]
