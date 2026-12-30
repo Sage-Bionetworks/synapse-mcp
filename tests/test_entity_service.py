@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from synapseclient.models import Activity
+
 from synapse_mcp.connection_auth import ConnectionAuthError
 from synapse_mcp.services.entity_service import EntityService
 
@@ -661,18 +663,32 @@ class TestCreateEntity:
         mock_store.assert_called_once()
 
 
+def _mock_annotations_write(mock_annotations_cls, annotations, etag="e2"):
+    """Make ``Annotations(...).store_async()`` return the given server state."""
+    mock_annotations_cls.return_value.store_async = AsyncMock(
+        return_value=MagicMock(annotations=annotations, etag=etag)
+    )
+    return mock_annotations_cls.return_value.store_async
+
+
 class TestUpdateEntity:
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
     async def test_given_name_and_annotations_then_sets_and_stores(
-        self, mock_ops_get, mock_get_client
+        self, mock_ops_get, mock_annotations, mock_get_client
     ):
+        # Entity fields go through store_async; annotations are written
+        # explicitly afterwards, with the etag the entity store returned.
         mock_get_client.return_value = MagicMock()
         entity = MagicMock()
         entity.store_async = AsyncMock(
-            return_value=FakeEntity(id="syn1", name="New")
+            return_value=FakeEntity(id="syn1", name="New", etag="e1")
         )
         mock_ops_get.return_value = entity
+        store = _mock_annotations_write(
+            mock_annotations, {"species": ["human"]}
+        )
 
         result = await EntityService.update_entity(
             MagicMock(),
@@ -682,18 +698,25 @@ class TestUpdateEntity:
         )
 
         assert entity.name == "New"
-        assert entity.annotations == {"species": ["human"]}
         entity.store_async.assert_called_once()
+        mock_annotations.assert_called_once_with(
+            id="syn1", etag="e1", annotations={"species": ["human"]}
+        )
+        store.assert_awaited_once()
         assert result["name"] == "New"
+        assert result["annotations"] == {"species": ["human"]}
+        assert result["etag"] == "e2"
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch.object(Activity, "store_async", autospec=True)
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
     async def test_given_provenance_then_builds_activity(
-        self, mock_ops_get, mock_get_client
+        self, mock_ops_get, mock_activity_store, mock_get_client
     ):
         mock_get_client.return_value = MagicMock()
         entity = MagicMock()
-        entity.store_async = AsyncMock(return_value=FakeEntity())
+        stored = MagicMock()
+        entity.store_async = AsyncMock(return_value=stored)
         mock_ops_get.return_value = entity
 
         await EntityService.update_entity(
@@ -706,9 +729,12 @@ class TestUpdateEntity:
             },
         )
 
-        # activity is set from the provenance spec before storing
-        assert entity.activity is not None
-        assert entity.activity.name == "run1"
+        # The activity is built from the spec and linked to the stored
+        # entity after the entity store, not left for the SDK to swallow.
+        mock_activity_store.assert_awaited_once()
+        activity = mock_activity_store.await_args.args[0]
+        assert activity.name == "run1"
+        assert mock_activity_store.await_args.kwargs["parent"] is stored
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
@@ -730,24 +756,28 @@ class TestUpdateEntity:
         assert entity.description == "original desc"
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
     async def test_given_explicit_none_then_clears_field(
-        self, mock_ops_get, mock_get_client
+        self, mock_ops_get, mock_annotations, mock_get_client
     ):
         # An explicit null clears the field (distinct from omitting it):
-        # description → None, annotations → {}.
+        # description → None at the entity store, annotations → {} via
+        # the explicit annotations write.
         mock_get_client.return_value = MagicMock()
         entity = MagicMock()
         entity.description = "some desc"
         entity.annotations = {"k": ["v"]}
-        entity.store_async = AsyncMock(return_value=FakeEntity())
+        entity.store_async = AsyncMock(return_value=entity)
         mock_ops_get.return_value = entity
+        _mock_annotations_write(mock_annotations, {})
 
         await EntityService.update_entity(
             MagicMock(), "syn1", description=None, annotations=None
         )
 
         assert entity.description is None
+        assert mock_annotations.call_args.kwargs["annotations"] == {}
         assert entity.annotations == {}
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
@@ -943,13 +973,15 @@ class TestUpdateEntityChangeTracking:
     """
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
     async def test_fetched_entity_takes_destructive_store_path(
-        self, mock_ops_get, mock_get_client
+        self, mock_ops_get, mock_annotations, mock_get_client
     ):
         from synapseclient.models import Project
 
         mock_get_client.return_value = MagicMock()
+        _mock_annotations_write(mock_annotations, {})
 
         # A real, already-fetched Project: get_async stamps the baseline.
         project = Project(
@@ -981,12 +1013,16 @@ class TestUpdateEntityChangeTracking:
             MagicMock(), "syn1", description=None, annotations=None
         )
 
-        # The clear reaches the store, the merge is bypassed, and the diff
-        # against the fetched baseline marks the entity as changed.
+        # The description clear reaches the store, the merge is bypassed,
+        # and the diff against the fetched baseline marks the entity as
+        # changed. Annotations are left as fetched for the SDK store (so
+        # it can't swallow a failure) and cleared by the explicit write.
         assert captured["description"] is None
-        assert captured["annotations"] == {}
+        assert captured["annotations"] == {"k": ["v"]}
         assert captured["merge_skipped"] is True
         assert captured["has_changed"] is True
+        assert mock_annotations.call_args.kwargs["annotations"] == {}
+        assert project.annotations == {}
 
     async def test_merge_would_revert_a_clear_on_an_unfetched_instance(self):
         # Documents WHY the pre-fetch is required: if the instance were not
@@ -1011,6 +1047,237 @@ class TestUpdateEntityChangeTracking:
         # behavior update_entity avoids by fetching first.
         assert caller.description == "original"
         assert caller.annotations == {"k": ["v"]}
+
+
+def _http_error(status_code: int, message: str):
+    """A SynapseHTTPError carrying a response with ``status_code``."""
+    import requests
+    from synapseclient.core.exceptions import SynapseHTTPError
+
+    response = requests.Response()
+    response.status_code = status_code
+    return SynapseHTTPError(message, response=response)
+
+
+def _fetched(model_cls, **fields):
+    """A real, already-fetched SDK model whose store returns itself."""
+    entity = model_cls(id="syn1", parent_id="syn0", etag="e1", **fields)
+    entity._set_last_persistent_instance()
+    entity.store_async = AsyncMock(return_value=entity)
+    return entity
+
+
+class TestUpdateEntityComponentWrites:
+    """DPE-1906: annotation/provenance failures surface as errors.
+
+    synapseclient's component store logs annotation and activity failures
+    for File/Folder/Project/Link instead of raising, so update_entity
+    writes them explicitly. These tests use real SDK models.
+    """
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch.object(Activity, "store_async", autospec=True)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_rejected_annotations_then_error_and_provenance_skipped(
+        self, mock_ops_get, mock_annotations, mock_activity_store,
+        mock_get_client,
+    ):
+        from synapseclient.models import File
+
+        mock_get_client.return_value = MagicMock()
+        file = _fetched(File, name="f.txt", annotations={"tissue": ["brain"]})
+        mock_ops_get.return_value = file
+        mock_annotations.return_value.store_async = AsyncMock(
+            side_effect=_http_error(400, "400 Client Error: invalid key")
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(),
+            "syn1",
+            description="new",
+            annotations={"tissue": ["liver"], "bad key!": ["x"]},
+            provenance={"name": "run1"},
+        )
+
+        assert result == {
+            "error": (
+                "Entity fields were saved; annotations were not saved; "
+                "provenance was not attempted: 400 Client Error: invalid key"
+            ),
+            "error_type": "SynapseHTTPError",
+            "status_code": 400,
+            "entity_id": "syn1",
+        }
+        file.store_async.assert_awaited_once()
+        mock_activity_store.assert_not_awaited()
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_annotations_only_rejected_then_no_fields_claim(
+        self, mock_ops_get, mock_annotations, mock_get_client
+    ):
+        from synapseclient.models import Folder
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(
+            Folder, name="F", annotations={"tissue": ["brain"]}
+        )
+        mock_annotations.return_value.store_async = AsyncMock(
+            side_effect=_http_error(400, "400 Client Error: invalid key")
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(), "syn1", annotations={"bad key!": ["x"]}
+        )
+
+        assert result["error"] == (
+            "Annotations were not saved: 400 Client Error: invalid key"
+        )
+        assert result["status_code"] == 400
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_non_http_annotation_failure_then_error_without_status(
+        self, mock_ops_get, mock_annotations, mock_get_client
+    ):
+        from synapseclient.models import Folder
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(Folder, name="F")
+        mock_annotations.return_value.store_async = AsyncMock(
+            side_effect=RuntimeError("connection reset")
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(), "syn1", name="G", annotations={"k": ["v"]}
+        )
+
+        assert result == {
+            "error": (
+                "Entity fields were saved; annotations were not saved: "
+                "connection reset"
+            ),
+            "error_type": "RuntimeError",
+            "entity_id": "syn1",
+        }
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch.object(Activity, "store_async", autospec=True)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_rejected_provenance_then_error_names_saved_parts(
+        self, mock_ops_get, mock_annotations, mock_activity_store,
+        mock_get_client,
+    ):
+        from synapseclient.models import File
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(File, name="f.txt")
+        _mock_annotations_write(mock_annotations, {"tissue": ["liver"]})
+        mock_activity_store.side_effect = _http_error(
+            403, "403 Client Error: forbidden"
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(),
+            "syn1",
+            annotations={"tissue": ["liver"]},
+            provenance={"name": "run1"},
+        )
+
+        assert result["error"] == (
+            "Annotations were saved; provenance was not linked (an "
+            "activity record may have been created): 403 Client Error: "
+            "forbidden"
+        )
+        assert result["error_type"] == "SynapseHTTPError"
+        assert result["status_code"] == 403
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch.object(Activity, "store_async", autospec=True)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_success_then_returns_server_values_not_request(
+        self, mock_ops_get, mock_annotations, mock_activity_store,
+        mock_get_client,
+    ):
+        from synapseclient.models import File
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(
+            File, name="f.txt", annotations={"tissue": ["brain"]}
+        )
+        # Synapse normalizes the values; the response must show its copy.
+        _mock_annotations_write(
+            mock_annotations, {"count": [3]}, etag="e2"
+        )
+        mock_activity_store.return_value = Activity(id="act1", name="run1")
+
+        result = await EntityService.update_entity(
+            MagicMock(),
+            "syn1",
+            annotations={"count": ["3"]},
+            provenance={"name": "run1"},
+        )
+
+        assert "error" not in result
+        assert result["annotations"] == {"count": [3]}
+        assert result["etag"] == "e2"
+        assert result["activity"]["id"] == "act1"
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_unchanged_annotations_then_no_annotation_write(
+        self, mock_ops_get, mock_annotations, mock_get_client
+    ):
+        from synapseclient.models import Folder
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(
+            Folder, name="F", annotations={"tissue": ["brain"]}
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(), "syn1", annotations={"tissue": ["brain"]}
+        )
+
+        mock_annotations.assert_not_called()
+        assert result["annotations"] == {"tissue": ["brain"]}
+
+    @pytest.mark.parametrize("model_name", ["Folder", "Project"])
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_provenance_on_container_then_rejected_before_writes(
+        self, mock_ops_get, mock_annotations, mock_get_client, model_name
+    ):
+        # Folder and Project have no activity in synapseclient, so
+        # provenance on them was never saved. Reject it before writing.
+        import synapseclient.models as models
+
+        mock_get_client.return_value = MagicMock()
+        entity = _fetched(getattr(models, model_name), name="C")
+        mock_ops_get.return_value = entity
+
+        result = await EntityService.update_entity(
+            MagicMock(),
+            "syn1",
+            description="new",
+            annotations={"k": ["v"]},
+            provenance={"name": "run1"},
+        )
+
+        assert result == {
+            "error": f"'provenance' is not valid for a {model_name}.",
+            "error_type": "ValueError",
+            "entity_id": "syn1",
+        }
+        entity.store_async.assert_not_awaited()
+        mock_annotations.assert_not_called()
 
 
 class TestDeleteEntity:
