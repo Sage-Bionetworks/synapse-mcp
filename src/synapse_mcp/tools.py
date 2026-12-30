@@ -223,18 +223,24 @@ async def get_entity_provenance(
         "sub-folders immediately inside a Synapse entity "
         "container (one level deep). Works on Projects and "
         "Folders. Entity ID example: syn123456. Call "
-        "repeatedly on child folders to traverse deeper."
+        "get_entity for a child's full metadata. Pass back "
+        "a non-null next_page_token to list the next page. "
+        "Call repeatedly on child folders to traverse deeper."
     ),
     synonyms=("contents", "files in folder", "listing") + _ENTITY_TYPES,
     siblings=("get_entity", "search_synapse"),
 )
 async def get_entity_children(
-    entity_id: str, ctx: Context
-) -> List[Dict[str, Any]]:
-    """List children for Synapse container entities."""
+    entity_id: str,
+    ctx: Context,
+    next_page_token: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List one page of children for a Synapse container entity."""
     if not validate_synapse_id(entity_id):
-        return [{"error": f"Invalid Synapse ID: {entity_id}"}]
-    return await EntityService.get_children(ctx, entity_id)
+        return {"error": f"Invalid Synapse ID: {entity_id}"}
+    return await EntityService.get_children(
+        ctx, entity_id, next_page_token
+    )
 
 
 @service_tool(

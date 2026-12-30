@@ -6,6 +6,7 @@ Uses synapseclient.operations and model classes (never
 legacy Synapse.get / getChildren / get_annotations).
 """
 
+import json
 from typing import Any, Dict, List, Optional, Union
 
 from fastmcp import Context
@@ -81,25 +82,23 @@ async def _resolve_entity(entity_id: str, client):
     )
 
 
-# Child list attributes on Folder/Project containers populated by
-# ``sync_from_synapse_async``. Mirrors the SDK default include-types in
-# ``synapseclient/models/storable_container.py``; if the SDK adds a new
-# concrete type to that default, the corresponding attribute name must be
-# appended here. The authoritative server-side enum lives at
+# Child entity types requested from ``POST /entity/children``. Covers every
+# type a Project or Folder can hold, from the EntityType enum at
 # https://rest-docs.synapse.org/rest/org/sagebionetworks/repo/model/EntityType.html
-# but is not exported as a Python constant by the SDK, so we keep this
-# tuple manually synced.
-_CONTAINER_CHILD_ATTRS = (
-    "files",
-    "folders",
-    "tables",
-    "entityviews",
-    "submissionviews",
-    "datasets",
-    "datasetcollections",
-    "materializedviews",
-    "virtualtables",
-    "dockerrepos",
+# (``project`` is left out: projects have no parent container).
+_CHILD_ENTITY_TYPES = (
+    "folder",
+    "file",
+    "table",
+    "link",
+    "entityview",
+    "dockerrepo",
+    "submissionview",
+    "dataset",
+    "datasetcollection",
+    "materializedview",
+    "virtualtable",
+    "recordset",
 )
 
 
@@ -167,40 +166,49 @@ class EntityService:
             return serialize_model(annotations)
 
     @staticmethod
-    @error_boundary(
-        error_context_keys=("entity_id",),
-        wrap_errors=True,
-    )
+    @error_boundary(error_context_keys=("entity_id",))
     async def get_children(
-        ctx: Context, entity_id: str
-    ) -> List[Dict[str, Any]]:
-        """List all immediate children of a container entity.
+        ctx: Context,
+        entity_id: str,
+        next_page_token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """List one page of the immediate children of a container entity.
 
-        Uses ``sync_from_synapse_async(recursive=False)`` to
-        populate every child list (files, folders, tables,
-        views, datasets, etc.) without downloading content.
+        Issues a single ``POST /entity/children`` call, which returns
+        light entity headers (id, name, type, version, timestamps) rather
+        than full entities, so table and view columns are never fetched.
+        The caller pages by passing ``next_page_token`` back.
 
         Arguments:
             ctx: The FastMCP request context.
             entity_id: Synapse ID of a Project or Folder.
+            next_page_token: Token from the previous page's response,
+                or ``None`` for the first page.
 
         Returns:
-            List of child entity dicts covering all entity
-            types. Returns an error dict inside a list if
-            the entity is not a container.
+            Dict with ``entity_id``, ``results`` (one entity header per
+            child, each with ``parentId`` set to ``entity_id``), and
+            ``next_page_token`` (``None`` on the last page).
         """
+        body: Dict[str, Any] = {
+            "parentId": entity_id,
+            "includeTypes": list(_CHILD_ENTITY_TYPES),
+        }
+        if next_page_token is not None:
+            body["nextPageToken"] = next_page_token
         async with synapse_client(ctx) as client:
-            container = Folder(id=entity_id)
-            await container.sync_from_synapse_async(
-                download_file=False,
-                recursive=False,
-                synapse_client=client,
+            response = await client.rest_post_async(
+                uri="/entity/children", body=json.dumps(body)
             )
-            children: List[Dict[str, Any]] = []
-            for attr in _CONTAINER_CHILD_ATTRS:
-                for item in getattr(container, attr, []) or []:
-                    children.append(serialize_model(item))
-            return children
+            results: List[Dict[str, Any]] = [
+                serialize_model({**header, "parentId": entity_id})
+                for header in response.get("page", [])
+            ]
+            return {
+                "entity_id": entity_id,
+                "results": results,
+                "next_page_token": response.get("nextPageToken"),
+            }
 
     @staticmethod
     @error_boundary(error_context_keys=("entity_id",))

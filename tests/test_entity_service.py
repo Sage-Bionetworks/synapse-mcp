@@ -5,11 +5,14 @@ and permissions operations using the new SDK patterns
 (operations.get_async, Folder.walk_async, etc.).
 """
 
+import json
 from dataclasses import dataclass
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+
+from synapseclient.core.exceptions import SynapseHTTPError
 
 from synapse_mcp.connection_auth import ConnectionAuthError
 from synapse_mcp.services.entity_service import EntityService
@@ -46,13 +49,6 @@ class FakePermissions:
     can_view: Optional[bool] = None
     can_edit: Optional[bool] = None
     can_download: Optional[bool] = None
-
-
-@dataclass
-class FakeEntityHeader:
-    id: str = "syn100"
-    name: str = "Folder1"
-    type: str = "folder"
 
 
 class TestGetEntity:
@@ -114,96 +110,192 @@ class TestGetAnnotations:
         assert result == {}
 
 
+def _header(syn_id, name, java_type):
+    """A Synapse EntityHeader as ``POST /entity/children`` returns it."""
+    return {
+        "id": syn_id,
+        "name": name,
+        "type": f"org.sagebionetworks.repo.model.{java_type}",
+        "versionNumber": 1,
+        "versionLabel": "1",
+        "isLatestVersion": True,
+        "benefactorId": 789,
+        "createdOn": "2026-01-01T00:00:00.000Z",
+        "modifiedOn": "2026-01-02T00:00:00.000Z",
+        "createdBy": "111",
+        "modifiedBy": "222",
+    }
+
+
+PAGE_1 = [
+    _header("syn100", "Folder1", "Folder"),
+    _header("syn101", "File1", "FileEntity"),
+    _header("syn102", "Table1", "table.TableEntity"),
+]
+PAGE_2 = [
+    _header("syn103", "View1", "table.EntityView"),
+    _header("syn104", "repo1", "docker.DockerRepository"),
+]
+
+
+def _client_returning(*responses):
+    """A fake Synapse client whose rest_post_async returns each response in turn."""
+    client = MagicMock()
+    client.rest_post_async = AsyncMock(side_effect=list(responses))
+    return client
+
+
+def _posted_body(client, call_index=0):
+    return json.loads(client.rest_post_async.call_args_list[call_index].kwargs["body"])
+
+
 class TestGetChildren:
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     @patch(f"{SVC}.Folder")
-    async def test_given_container_with_children_when_listed_then_returns_all_types(
+    async def test_given_first_page_when_listed_then_one_post_and_no_full_entity_sync(
         self, mock_folder_cls, mock_get_client
     ):
-        mock_get_client.return_value = MagicMock()
-        container = mock_folder_cls.return_value
-        container.sync_from_synapse_async = AsyncMock()
-        container.folders = [
-            FakeEntityHeader(id="syn100", name="Folder1", type="folder"),
-        ]
-        container.files = [
-            FakeEntityHeader(id="syn101", name="File1", type="file"),
-        ]
-        container.tables = [
-            FakeEntityHeader(id="syn102", name="Table1", type="table"),
-        ]
-        container.entityviews = []
-        container.submissionviews = []
-        container.datasets = []
-        container.datasetcollections = []
-        container.materializedviews = []
-        container.virtualtables = []
-        container.dockerrepos = []
+        # GIVEN a container whose first page of children has more after it
+        client = _client_returning({"page": PAGE_1, "nextPageToken": "tok-2"})
+        mock_get_client.return_value = client
 
-        result = await EntityService().get_children(MagicMock(), "syn789")
-
-        assert len(result) == 3
-        ids = {r["id"] for r in result}
-        assert ids == {"syn100", "syn101", "syn102"}
-        container.sync_from_synapse_async.assert_called_once_with(
-            download_file=False,
-            recursive=False,
-            synapse_client=mock_get_client.return_value,
-        )
-
-    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
-    @patch(f"{SVC}.Folder")
-    async def test_given_empty_container_when_listed_then_returns_empty_list(
-        self, mock_folder_cls, mock_get_client
-    ):
-        mock_get_client.return_value = MagicMock()
-        container = mock_folder_cls.return_value
-        container.sync_from_synapse_async = AsyncMock()
-        for attr in ("files", "folders", "tables", "entityviews",
-                     "submissionviews", "datasets", "datasetcollections",
-                     "materializedviews", "virtualtables", "dockerrepos"):
-            setattr(container, attr, [])
-
-        result = await EntityService().get_children(MagicMock(), "syn100")
-
-        assert result == []
-
-    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
-    @patch(f"{SVC}.Folder")
-    async def test_given_container_with_docker_repo_when_listed_then_includes_docker_repo(
-        self, mock_folder_cls, mock_get_client
-    ):
-        # GIVEN a project that contains a Docker repository child.
-        # sync_from_synapse_async populates ``dockerrepos`` (one of the
-        # SDK default include-types). Regression for the missing
-        # attribute in _CONTAINER_CHILD_ATTRS.
-        mock_get_client.return_value = MagicMock()
-        container = mock_folder_cls.return_value
-        container.sync_from_synapse_async = AsyncMock()
-        for attr in ("files", "folders", "tables", "entityviews",
-                     "submissionviews", "datasets", "datasetcollections",
-                     "materializedviews", "virtualtables"):
-            setattr(container, attr, [])
-        container.dockerrepos = [
-            FakeEntityHeader(id="syn555", name="repo1", type="dockerrepo"),
-        ]
-
-        # WHEN children are listed
+        # WHEN the first page is listed
         result = await EntityService.get_children(MagicMock(), "syn789")
 
-        # THEN the Docker repository surfaces in the response
-        assert {r["id"] for r in result} == {"syn555"}
+        # THEN exactly one POST /entity/children is made, without a token,
+        # and no child is fetched in full
+        client.rest_post_async.assert_called_once()
+        assert client.rest_post_async.call_args.kwargs["uri"] == "/entity/children"
+        body = _posted_body(client)
+        assert body["parentId"] == "syn789"
+        assert "nextPageToken" not in body
+        mock_folder_cls.return_value.sync_from_synapse_async.assert_not_called()
+        # AND the response says more children remain
+        assert result["entity_id"] == "syn789"
+        assert result["next_page_token"] == "tok-2"
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
-    async def test_given_expired_auth_when_listing_then_returns_error_list(
+    async def test_given_token_when_listed_then_token_is_sent_and_last_page_token_is_null(
+        self, mock_get_client
+    ):
+        client = _client_returning({"page": PAGE_2})
+        mock_get_client.return_value = client
+
+        result = await EntityService.get_children(
+            MagicMock(), "syn789", next_page_token="tok-2"
+        )
+
+        assert _posted_body(client)["nextPageToken"] == "tok-2"
+        assert result["next_page_token"] is None
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_two_pages_when_paged_through_then_every_child_appears_once(
+        self, mock_get_client
+    ):
+        # GIVEN a container with two pages of children
+        client = _client_returning(
+            {"page": PAGE_1, "nextPageToken": "tok-2"},
+            {"page": PAGE_2},
+        )
+        mock_get_client.return_value = client
+
+        # WHEN the caller follows next_page_token to the end
+        ids = []
+        token = None
+        while True:
+            page = await EntityService.get_children(
+                MagicMock(), "syn789", next_page_token=token
+            )
+            ids += [child["id"] for child in page["results"]]
+            token = page["next_page_token"]
+            if token is None:
+                break
+
+        # THEN every child appears exactly once, in order
+        assert ids == ["syn100", "syn101", "syn102", "syn103", "syn104"]
+        assert client.rest_post_async.call_count == 2
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_mixed_child_types_when_listed_then_each_child_is_a_light_header(
+        self, mock_get_client
+    ):
+        mock_get_client.return_value = _client_returning({"page": PAGE_1 + PAGE_2})
+
+        result = await EntityService.get_children(MagicMock(), "syn789")
+
+        expected = {
+            "syn100": ("Folder1", "org.sagebionetworks.repo.model.Folder"),
+            "syn101": ("File1", "org.sagebionetworks.repo.model.FileEntity"),
+            "syn102": ("Table1", "org.sagebionetworks.repo.model.table.TableEntity"),
+            "syn103": ("View1", "org.sagebionetworks.repo.model.table.EntityView"),
+            "syn104": ("repo1", "org.sagebionetworks.repo.model.docker.DockerRepository"),
+        }
+        assert {c["id"]: (c["name"], c["type"]) for c in result["results"]} == expected
+        for child in result["results"]:
+            assert child["parentId"] == "syn789"
+            assert "columns" not in child
+            assert "columnIds" not in child
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_any_container_when_listed_then_every_child_type_is_requested(
+        self, mock_get_client
+    ):
+        # Every type the old sync-based listing returned, plus links and
+        # record sets. A type missing here is silently dropped by Synapse.
+        client = _client_returning({"page": []})
+        mock_get_client.return_value = client
+
+        await EntityService.get_children(MagicMock(), "syn789")
+
+        assert set(_posted_body(client)["includeTypes"]) == {
+            "folder", "file", "table", "entityview", "submissionview",
+            "dataset", "datasetcollection", "materializedview",
+            "virtualtable", "dockerrepo", "link", "recordset",
+        }
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_empty_container_when_listed_then_returns_no_results_and_no_token(
+        self, mock_get_client
+    ):
+        mock_get_client.return_value = _client_returning({"page": []})
+
+        result = await EntityService.get_children(MagicMock(), "syn100")
+
+        assert result == {
+            "entity_id": "syn100",
+            "results": [],
+            "next_page_token": None,
+        }
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_missing_entity_when_listed_then_returns_404_error_dict(
+        self, mock_get_client
+    ):
+        response = MagicMock(status_code=404)
+        mock_get_client.return_value = _client_returning(
+            SynapseHTTPError(
+                "404 Client Error: Resource: 'syn999999999999' does not exist",
+                response=response,
+            )
+        )
+
+        result = await EntityService.get_children(MagicMock(), "syn999999999999")
+
+        assert result["status_code"] == 404
+        assert result["entity_id"] == "syn999999999999"
+        assert result["error_type"] == "SynapseHTTPError"
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_expired_auth_when_listing_then_returns_error_dict(
         self, mock_get_client
     ):
         mock_get_client.side_effect = ConnectionAuthError("expired")
 
-        result = await EntityService().get_children(MagicMock(), "syn789")
+        result = await EntityService.get_children(MagicMock(), "syn789")
 
-        assert isinstance(result, list)
-        assert "Authentication required" in result[0]["error"]
+        assert isinstance(result, dict)
+        assert "Authentication required" in result["error"]
+        assert result["entity_id"] == "syn789"
 
 
 class TestGetAcl:
