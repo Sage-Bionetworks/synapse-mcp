@@ -5,6 +5,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastmcp import Client
 from synapseclient.models.mixins.form import StateEnum
 
 from synapse_mcp import mcp
@@ -284,6 +285,36 @@ class TestListFormDataStates:
             "as_reviewer": as_reviewer,
         }
         client.rest_post_async.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "arguments, uri, states",
+        [
+            (
+                {"filter_by_state": ["accepted"], "as_reviewer": True},
+                "/form/data/list/reviewer",
+                ["ACCEPTED"],
+            ),
+            ({}, "/form/data/list", OWNER_STATES),
+        ],
+    )
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_call_through_mcp_then_filter_reaches_the_api(
+        self, mock_get_client, arguments, uri, states
+    ):
+        client = mock_get_client.return_value = _empty_page_client()
+
+        async with Client(mcp) as mcp_client:
+            await mcp_client.call_tool(
+                "call_read_tool",
+                {
+                    "name": "list_form_data",
+                    "arguments": {"group_id": "9", **arguments},
+                },
+            )
+
+        assert _sent(client) == (
+            uri, {"groupId": "9", "filterByState": states}
+        )
 
     async def test_tool_description_documents_every_state(self):
         # The states are prose in the tool description, so pin them to
