@@ -206,15 +206,24 @@ class EntityService:
             response = await client.rest_post_async(
                 uri="/entity/children", body=json.dumps(body)
             )
+            page = response.get("page", [])
+            token = response.get("nextPageToken")
+            # A token Synapse didn't issue (e.g. a zero-size "0a0") can come
+            # back unchanged with an empty page; following it never ends.
+            if next_page_token is not None and token == next_page_token and not page:
+                raise ValueError(
+                    f"next_page_token {next_page_token!r} did not advance; "
+                    "pass only a token returned by the previous call."
+                )
             results: List[Dict[str, Any]] = []
-            for header in response.get("page", []):
+            for header in page:
                 child = serialize_model(header)
                 child["parentId"] = entity_id
                 results.append(child)
             return {
                 "entity_id": entity_id,
                 "results": results,
-                "next_page_token": response.get("nextPageToken"),
+                "next_page_token": token,
             }
 
     @staticmethod

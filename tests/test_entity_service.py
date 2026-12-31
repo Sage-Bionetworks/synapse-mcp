@@ -44,6 +44,13 @@ class FakeEntity:
 
 
 @dataclass
+class FakeLink:
+    id: str = "syn500"
+    name: str = "LinkToData"
+    target_id: str = "syn200"
+
+
+@dataclass
 class FakePermissions:
     access_types: object = None
     can_view: Optional[bool] = None
@@ -90,9 +97,15 @@ class TestGetEntity:
         mock_get_client.return_value = MagicMock()
         mock_ops_get.return_value = FakeEntity()
 
-        await EntityService.get_entity(MagicMock(), "syn123", follow_link=False)
+        # GIVEN the SDK returns the Link itself (not its target) for follow_link=False
+        mock_ops_get.return_value = FakeLink(id="syn500", name="LinkToData",
+                                             target_id="syn200")
+
+        result = await EntityService.get_entity(MagicMock(), "syn500", follow_link=False)
 
         assert mock_ops_get.call_args.kwargs["link_options"].follow_link is False
+        assert result["id"] == "syn500"
+        assert result["target_id"] == "syn200"
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_expired_auth_when_fetching_then_returns_error(
@@ -239,6 +252,10 @@ class TestGetChildren:
         # THEN every child appears exactly once, in order
         assert ids == ["syn100", "syn101", "syn102", "syn103", "syn104"]
         assert client.rest_post_async.call_count == 2
+        # AND the follow-up request lists the same container and types,
+        # adding only the token
+        first, second = _posted_body(client, 0), _posted_body(client, 1)
+        assert second == {**first, "nextPageToken": "tok-2"}
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_mixed_child_types_when_listed_then_each_child_is_a_light_header(
@@ -285,6 +302,23 @@ class TestGetChildren:
             "results": [],
             "next_page_token": None,
         }
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_token_that_does_not_advance_when_listed_then_returns_error_dict(
+        self, mock_get_client
+    ):
+        # Synapse echoes a forged zero-size token ("0a0") with an empty page.
+        mock_get_client.return_value = _client_returning(
+            {"page": [], "nextPageToken": "0a0"}
+        )
+
+        result = await EntityService.get_children(
+            MagicMock(), "syn789", next_page_token="0a0"
+        )
+
+        assert result["error_type"] == "ValueError"
+        assert "did not advance" in result["error"]
+        assert result["entity_id"] == "syn789"
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_missing_entity_when_listed_then_returns_404_error_dict(
