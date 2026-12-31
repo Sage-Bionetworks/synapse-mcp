@@ -159,6 +159,59 @@ class TestSearchService:
         assert "Authentication required" in result["error"]
 
 
+    @pytest.mark.parametrize(
+        "kwargs, found, expect_warning",
+        [
+            ({"query_term": "gene_info", "parent_id": "syn123"}, 0, True),
+            ({"query_term": "gene_info.json", "parent_id": "syn123"}, 2, False),
+            ({"query_term": "gene_info"}, 0, False),
+        ],
+    )
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_parent_id_with_no_hits_when_searching_then_warns(
+        self, mock_get_client, kwargs, found, expect_warning
+    ):
+        # GIVEN a Synapse client returning a fixed hit count
+        class FakeClient:
+            async def rest_post_async(self, path, body):
+                return {"found": found, "start": 0, "hits": [], "facets": []}
+
+        mock_get_client.return_value = FakeClient()
+
+        # WHEN we search
+        result = await SearchService.search(MagicMock(), **kwargs)
+
+        # THEN only a parent-scoped search with no hits explains why
+        if expect_warning:
+            (warning,) = result["warnings"]
+            assert warning.startswith("No results directly inside syn123.")
+            assert "get_entity_children" in warning
+            assert "whole names" in warning
+        else:
+            assert "warnings" not in result
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    async def test_given_search_failure_when_searching_then_error_names_inputs(
+        self, mock_get_client
+    ):
+        # GIVEN a Synapse client whose search call fails
+        class FakeClient:
+            async def rest_post_async(self, path, body):
+                raise RuntimeError("search backend unavailable")
+
+        mock_get_client.return_value = FakeClient()
+
+        # WHEN we search
+        result = await SearchService.search(
+            MagicMock(), query_term="glioma", parent_id="syn123"
+        )
+
+        # THEN the error dict says which search failed
+        assert "error" in result and "error_type" in result
+        assert result["query_term"] == "glioma"
+        assert result["parent_id"] == "syn123"
+
+
 class TestSearchSynapseToolLayer:
     @pytest.mark.parametrize("bad_id", ["not-an-id", "4505", "syn", "syn\u00b2"])
     @patch("synapse_mcp.tools.SearchService.search", new_callable=AsyncMock)
