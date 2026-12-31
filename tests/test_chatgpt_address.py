@@ -120,6 +120,76 @@ class TestOtherToolsAreUnreachable:
         assert result["result"]["structuredContent"]["name"] == "Example"
 
 
+class TestEntityChildrenTool:
+    """get_entity_children pages by token through the listed tool (DPE-1917)."""
+
+    def test_caller_pages_by_passing_the_token_back(self, client, monkeypatch):
+        received = []
+        pages = {
+            None: {"entity_id": "syn123456", "results": [{"id": "syn1"}, {"id": "syn2"}],
+                   "next_page_token": "tok-2"},
+            "tok-2": {"entity_id": "syn123456", "results": [{"id": "syn3"}],
+                      "next_page_token": None},
+        }
+
+        async def fake_get_children(ctx, entity_id, next_page_token=None):
+            received.append((entity_id, next_page_token))
+            return pages[next_page_token]
+
+        monkeypatch.setattr(
+            "synapse_mcp.tools.EntityService.get_children", fake_get_children)
+
+        first = rpc(client, "/chatgpt", "tools/call", name="get_entity_children",
+                    arguments={"entity_id": "syn123456"})["result"]["structuredContent"]
+        second = rpc(client, "/chatgpt", "tools/call", name="get_entity_children",
+                     arguments={"entity_id": "syn123456",
+                                "next_page_token": first["next_page_token"]},
+                     )["result"]["structuredContent"]
+
+        assert received == [("syn123456", None), ("syn123456", "tok-2")]
+        assert [c["id"] for c in first["results"] + second["results"]] == [
+            "syn1", "syn2", "syn3"]
+        assert second["next_page_token"] is None
+
+    def test_invalid_id_returns_an_error_dict(self, client):
+        result = rpc(client, "/chatgpt", "tools/call", name="get_entity_children",
+                     arguments={"entity_id": "not-an-id"})["result"]["structuredContent"]
+        assert result == {"error": "Invalid Synapse ID: not-an-id"}
+
+    def test_description_points_to_get_entity_for_full_metadata(self, client):
+        tools = rpc(client, "/chatgpt", "tools/list")["result"]["tools"]
+        description = next(
+            t["description"] for t in tools if t["name"] == "get_entity_children")
+        # Only the primary text: the generated "Related terms:" and
+        # "Distinct from:" lines already name get_entity as a sibling.
+        primary = description.split("\n\nRelated terms:")[0]
+        assert re.search(r"\bget_entity\b(?!_)", primary)
+        assert "full metadata" in primary
+        # A Link child: the caller is told to ask the user which one they want,
+        # and get_entity says how to fetch the Link itself.
+        assert "Link" in primary and "ask the user" in primary
+        get_entity_description = next(
+            t["description"] for t in tools if t["name"] == "get_entity")
+        assert "follow_link=False returns the Link itself" in get_entity_description
+
+    def test_get_entity_passes_follow_link_through(self, client, monkeypatch):
+        received = []
+
+        async def fake_get_entity(ctx, entity_id, follow_link=True):
+            received.append((entity_id, follow_link))
+            return {"id": entity_id}
+
+        monkeypatch.setattr(
+            "synapse_mcp.tools.EntityService.get_entity", fake_get_entity)
+
+        rpc(client, "/chatgpt", "tools/call", name="get_entity",
+            arguments={"entity_id": "syn123456"})
+        rpc(client, "/chatgpt", "tools/call", name="get_entity",
+            arguments={"entity_id": "syn123456", "follow_link": False})
+
+        assert received == [("syn123456", True), ("syn123456", False)]
+
+
 @pytest.fixture
 def oauth_client(monkeypatch, tmp_path):
     """A server with sign-in turned on, holding the same tools."""

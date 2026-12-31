@@ -32,7 +32,7 @@ Read and write tools are dispatched through separate proxies — `call_read_tool
 | `get_entity(entity_id)` | entity | Use this when the user wants the metadata, record, details, or info for a specific Synapse entity given its Synapse ID. |
 | `get_entity_acl(entity_id)` | entity | Use this when the user wants the sharing settings or access control list (ACL) of one single Synapse entity — who can access it and with what permissions. |
 | `get_entity_annotations(entity_id)` | entity | Use this when the user wants the custom annotations (metadata key/value pairs) attached to a Synapse entity. |
-| `get_entity_children(entity_id)` | entity | Use this when the user wants to list the files and sub-folders immediately inside a Synapse entity container (one level deep). |
+| `get_entity_children(entity_id)` | entity | Use this when the user wants to list the files and sub-folders immediately inside a Synapse entity (project or folder), one level deep. |
 | `get_entity_permissions(entity_id)` | entity | Use this when the user wants to know what the currently authenticated user is allowed to do on a Synapse entity (READ, UPDATE, DELETE, etc.). |
 | `get_link(entity_id)` | entity | Use this when the user has a Synapse Link entity (a shortcut that points at another entity) and wants either the Link's own metadata or the target it resolves to. |
 | `list_entity_acl(entity_id)` | entity | Use this when the user wants every ACL on a Synapse entity and, with recursive=True, on all its descendants — useful for auditing sharing recursively across a project subtree. |

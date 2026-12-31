@@ -106,7 +106,17 @@ def main():
     
     # Example 3: Get children of the project
     print(f"\nGetting children of project {project_id}...")
-    children = client.use_tool("get_entity_children", {"entity_id": project_id})
+    children = []
+    params = {"entity_id": project_id}
+    while True:
+        page = client.use_tool("get_entity_children", params)
+        if "error" in page:
+            print(f"Error: {page['error']}")
+            break
+        children.extend(page["results"])
+        if not page.get("next_page_token"):
+            break
+        params["next_page_token"] = page["next_page_token"]
     print(f"Found {len(children)} children")
     for child in children:
         print(f"- {child.get('name', 'Unknown')} ({child.get('id', 'Unknown')})")
