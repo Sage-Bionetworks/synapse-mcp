@@ -249,14 +249,21 @@ async def get_entity_children(
         "(e.g. 'brain tissue', 'cancer_type=glioma'). "
         "Searches across all Synapse entity types (project, "
         "folder, file, table, view, dataset). Example entity "
-        "type filter: 'file'. Parent ID example: syn123456. "
+        "type filter: 'file'. Parent ID example: syn123456; "
+        "parent_id matches direct children only, not deeper "
+        "descendants. "
         "Returns ranked matches. Use search_entity_by_name "
         "when looking up an entity by exact name, "
         "search_entities_by_md5 for MD5 hash lookups."
     ),
     synonyms=_ENTITY_TYPES
     + ("find", "lookup", "query", "discover", "keyword", "topic", "about"),
-    siblings=("get_entity", "search_entity_by_name", "search_entities_by_md5"),
+    siblings=(
+        "get_entity",
+        "get_entity_children",
+        "search_entity_by_name",
+        "search_entities_by_md5",
+    ),
 )
 async def search_synapse(
     ctx: Context,
@@ -269,6 +276,16 @@ async def search_synapse(
     offset: int = 0,
 ) -> Dict[str, Any]:
     """Search Synapse entities using keyword queries."""
+    # Only parent_id is an ID: keyword args such as query_term="4505"
+    # are free text and must never be validated as Synapse IDs.
+    if parent_id is not None and not validate_synapse_id(parent_id):
+        return {
+            "error": (
+                f"Invalid Synapse ID: {parent_id}. parent_id needs the "
+                "syn prefix (e.g. syn123456); pass keywords as query_term."
+            ),
+            "error_type": "ValueError",
+        }
     return await SearchService.search(
         ctx,
         query_term=query_term,

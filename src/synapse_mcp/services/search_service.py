@@ -30,7 +30,7 @@ class SearchService:
     """Orchestrates Synapse search operations."""
 
     @staticmethod
-    @error_boundary()
+    @error_boundary(error_context_keys=("query_term", "parent_id"))
     async def search(
         ctx: Context,
         query_term: Optional[str] = None,
@@ -45,13 +45,19 @@ class SearchService:
 
         Arguments:
             ctx: The FastMCP request context.
-            query_term: Keyword search term.
+            query_term: Search text. Synapse search matches
+                whole names and words only: "gene_info.json"
+                finds a file of that name, but "gene_info"
+                finds nothing.
             name: Entity name filter (also added to
                 query terms if not already present).
             entity_type: Single entity type filter
                 (e.g. ``"project"``).
             entity_types: List of entity type filters.
-            parent_id: Synapse ID to scope search under.
+            parent_id: Synapse ID (``syn`` prefix) of the
+                container to scope the search to. Synapse
+                matches direct children only, not deeper
+                descendants.
             limit: Max results (1--100, default 20).
             offset: Pagination offset (default 0).
 
@@ -93,7 +99,8 @@ class SearchService:
                 boolean_query.append({"key": "node_type", "value": normalized})
 
             if parent_id:
-                boolean_query.append({"key": "path", "value": parent_id})
+                # Matches the container's direct children only.
+                boolean_query.append({"key": "parent_id", "value": parent_id})
 
             if boolean_query:
                 request_payload["booleanQuery"] = boolean_query
@@ -140,6 +147,17 @@ class SearchService:
                 "facets": response.get("facets", []),
                 "query": request_payload,
             }
+
+            if parent_id and result["found"] == 0:
+                warnings.append(
+                    f"No results directly inside {parent_id}. parent_id only "
+                    "matches items whose immediate parent is that project or "
+                    "folder; items in its subfolders are not searched. To "
+                    "search deeper, list its subfolders with "
+                    "get_entity_children and search each one. Keywords also "
+                    "match whole names only, e.g. gene_info.json, not "
+                    "gene_info."
+                )
 
             if warnings:
                 result["warnings"] = warnings
