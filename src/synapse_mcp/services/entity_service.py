@@ -109,7 +109,7 @@ class EntityService:
     @staticmethod
     @error_boundary(error_context_keys=("entity_id",))
     async def get_entity(
-        ctx: Context, entity_id: str
+        ctx: Context, entity_id: str, follow_link: bool = True
     ) -> Dict[str, Any]:
         """Get entity metadata by Synapse ID.
 
@@ -120,6 +120,10 @@ class EntityService:
         Arguments:
             ctx: The FastMCP request context.
             entity_id: Synapse ID (e.g. ``"syn123"``).
+            follow_link: For a Link entity, True (default)
+                returns the entity it points to; False
+                returns the Link itself. Ignored for other
+                entity types.
 
         Returns:
             Dict with entity metadata (id, name, type,
@@ -131,6 +135,7 @@ class EntityService:
                 file_options=FileOptions(
                     download_file=False,
                 ),
+                link_options=LinkOptions(follow_link=follow_link),
                 synapse_client=client,
             )
             return serialize_model(entity)

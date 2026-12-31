@@ -70,6 +70,31 @@ class TestGetEntity:
         assert call_kwargs[1]["file_options"].download_file is False
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_no_follow_link_when_fetched_then_links_are_followed(
+        self, mock_ops_get, mock_get_client
+    ):
+        # Unchanged default: a Link ID resolves to the entity it points to.
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = FakeEntity()
+
+        await EntityService.get_entity(MagicMock(), "syn123")
+
+        assert mock_ops_get.call_args.kwargs["link_options"].follow_link is True
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_follow_link_false_when_fetched_then_returns_the_link_itself(
+        self, mock_ops_get, mock_get_client
+    ):
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = FakeEntity()
+
+        await EntityService.get_entity(MagicMock(), "syn123", follow_link=False)
+
+        assert mock_ops_get.call_args.kwargs["link_options"].follow_link is False
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     async def test_given_expired_auth_when_fetching_then_returns_error(
         self, mock_get_client
     ):

@@ -107,7 +107,9 @@ _DELETE_SYNONYMS = ("delete", "remove", "destroy")
         "first-class Synapse object — project, folder, file, "
         "table, view, dataset, dataset collection, or Docker "
         "repository. Entity ID example: syn123456. Only metadata "
-        "is returned; file content is never downloaded."
+        "is returned; file content is never downloaded. For a "
+        "Link, follow_link=True (default) returns the entity it "
+        "points to; follow_link=False returns the Link itself."
     ),
     synonyms=_ENTITY_TYPES + ("record", "details", "info", "fetch"),
     siblings=(
@@ -117,11 +119,13 @@ _DELETE_SYNONYMS = ("delete", "remove", "destroy")
         "search_synapse",
     ),
 )
-async def get_entity(entity_id: str, ctx: Context) -> Dict[str, Any]:
+async def get_entity(
+    entity_id: str, ctx: Context, follow_link: bool = True
+) -> Dict[str, Any]:
     """Return Synapse entity metadata by ID."""
     if not validate_synapse_id(entity_id):
         return {"error": f"Invalid Synapse ID: {entity_id}"}
-    return await EntityService.get_entity(ctx, entity_id)
+    return await EntityService.get_entity(ctx, entity_id, follow_link)
 
 
 @service_tool(
@@ -221,11 +225,12 @@ async def get_entity_provenance(
     description=(
         "Use this when the user wants to list the files and "
         "sub-folders immediately inside a Synapse entity "
-        "container (one level deep). Works on Projects and "
-        "Folders. Entity ID example: syn123456. Call "
-        "get_entity for a child's full metadata. Pass back "
-        "a non-null next_page_token to list the next page. "
-        "Call repeatedly on child folders to traverse deeper."
+        "(project or folder), one level deep. Entity ID "
+        "example: syn123456. Call get_entity for a child's "
+        "full metadata (Link child: ask the user, Link or "
+        "target?). Pass back next_page_token, when set, to "
+        "list more. Call repeatedly on child folders to "
+        "traverse deeper."
     ),
     synonyms=("contents", "files in folder", "listing") + _ENTITY_TYPES,
     siblings=("get_entity", "search_synapse"),

@@ -165,6 +165,29 @@ class TestEntityChildrenTool:
         primary = description.split("\n\nRelated terms:")[0]
         assert re.search(r"\bget_entity\b(?!_)", primary)
         assert "full metadata" in primary
+        # A Link child: the caller is told to ask the user which one they want,
+        # and get_entity says how to fetch the Link itself.
+        assert "Link" in primary and "ask the user" in primary
+        get_entity_description = next(
+            t["description"] for t in tools if t["name"] == "get_entity")
+        assert "follow_link=False returns the Link itself" in get_entity_description
+
+    def test_get_entity_passes_follow_link_through(self, client, monkeypatch):
+        received = []
+
+        async def fake_get_entity(ctx, entity_id, follow_link=True):
+            received.append((entity_id, follow_link))
+            return {"id": entity_id}
+
+        monkeypatch.setattr(
+            "synapse_mcp.tools.EntityService.get_entity", fake_get_entity)
+
+        rpc(client, "/chatgpt", "tools/call", name="get_entity",
+            arguments={"entity_id": "syn123456"})
+        rpc(client, "/chatgpt", "tools/call", name="get_entity",
+            arguments={"entity_id": "syn123456", "follow_link": False})
+
+        assert received == [("syn123456", True), ("syn123456", False)]
 
 
 @pytest.fixture
