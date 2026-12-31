@@ -123,9 +123,9 @@ class TestOtherToolsAreUnreachable:
 @pytest.fixture
 def oauth_client(monkeypatch, tmp_path):
     """A server with sign-in turned on, holding the same tools."""
-    registry = SimpleNamespace(load_one=lambda _: None, save=lambda _: None)
+    registry = SimpleNamespace(load_one=lambda _: None)
     monkeypatch.setattr(
-        "synapse_mcp.oauth.proxy.create_client_registry", lambda *_, **__: registry)
+        "synapse_mcp.oauth.proxy.create_legacy_client_registry", lambda *_, **__: registry)
     monkeypatch.setattr("fastmcp.settings.home", tmp_path)
     proxy = SessionAwareOAuthProxy(
         upstream_authorization_endpoint="https://signin.example.org",

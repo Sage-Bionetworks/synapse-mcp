@@ -33,9 +33,9 @@ CALLBACK = "http://localhost:1234/cb"
 @pytest.fixture
 def consent(monkeypatch, tmp_path):
     """Yield (client, consent_url, page) for a freshly started sign-in."""
-    registry = SimpleNamespace(load_one=lambda _: None, save=lambda _: None)
+    registry = SimpleNamespace(load_one=lambda _: None)
     monkeypatch.setattr(
-        "synapse_mcp.oauth.proxy.create_client_registry", lambda *_, **__: registry)
+        "synapse_mcp.oauth.proxy.create_legacy_client_registry", lambda *_, **__: registry)
     monkeypatch.setattr("fastmcp.settings.home", tmp_path)
     proxy = SessionAwareOAuthProxy(
         upstream_authorization_endpoint="https://signin.example.org",

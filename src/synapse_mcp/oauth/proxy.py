@@ -1,8 +1,9 @@
 """FastMCP OAuth proxy extensions for Synapse."""
 
+import asyncio
 import logging
 import os
-from typing import Any, List, Optional
+from typing import List, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from fastmcp.server.auth import OAuthProxy
@@ -13,8 +14,8 @@ from pydantic import AnyHttpUrl, AnyUrl, TypeAdapter
 
 from .client_registry import (
     ClientRegistration,
-    create_client_registry,
-    load_static_registrations,
+    LegacyClientRegistry,
+    create_legacy_client_registry,
 )
 
 logger = logging.getLogger("synapse_mcp.oauth")
@@ -62,19 +63,27 @@ _MARKERS = (_CONSENT_FORM_MARKER, _BUTTON_GROUP_MARKER, _DENY_BUTTON_MARKER)
 
 
 class SessionAwareOAuthProxy(OAuthProxy):
-    """OAuth proxy with persistent client registry backed by Redis/file."""
+    """Synapse OAuth proxy.
+
+    Client registrations, upstream tokens, JTI mappings and auth codes are
+    persisted by FastMCP's ``client_storage`` (Fernet-encrypted Redis in
+    deployed environments). On top of FastMCP this class:
+
+    * normalises DCR ``grant_types`` to include ``refresh_token``;
+    * strips empty ``state`` parameters from the IdP callback redirect;
+    * accepts second addresses with fixed scopes (``accept_resource_path``);
+    * adds the data-use notice and acknowledgement to the consent page;
+    * temporarily falls back to the read-only legacy client registry for
+      clients registered before FastMCP's storage was enabled (DPE-1635),
+      logging a WARNING on every hit. Removal tracked in DPE-1898.
+    """
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._client_registry = create_client_registry(os.environ)
-        self._static_registrations = load_static_registrations()
+        self._legacy_registry: LegacyClientRegistry = create_legacy_client_registry(os.environ)
         # Second addresses this server accepts, each mapped to the exact
         # scopes a sign-in for it is granted.
         self._extra_resources: dict[str, list[str]] = {}
-        logger.debug(
-            "SessionAwareOAuthProxy initialized with client registry %s",
-            type(self._client_registry).__name__,
-        )
 
     def accept_resource_path(self, path: str, scopes: list[str]) -> AnyHttpUrl:
         """Let clients sign in for a second address of this same server.
@@ -132,7 +141,7 @@ class SessionAwareOAuthProxy(OAuthProxy):
         )
 
     def _registration_to_proxy_client(self, record: ClientRegistration) -> ProxyDCRClient:
-        """Build a ProxyDCRClient from a persisted ClientRegistration."""
+        """Build a ProxyDCRClient from a legacy ClientRegistration."""
         default_grants = ["authorization_code", "refresh_token"]
         adapter = TypeAdapter(List[AnyUrl])
         redirect_source = record.redirect_uris if record.redirect_uris else [
@@ -151,32 +160,29 @@ class SessionAwareOAuthProxy(OAuthProxy):
     async def get_client(self, client_id: str) -> Optional[OAuthClientInformationFull]:
         """Look up a registered client.
 
-        Checks FastMCP's in-process ``_client_store`` first (covers
-        clients registered during *this* process lifetime), then falls
-        back to the persistent registry (Redis / file) so that clients
-        survive container restarts without bulk-loading into memory.
+        FastMCP's ``client_storage`` is authoritative. Only on a miss do we
+        consult the legacy registry (read-only, off the event loop).
         """
         client = await super().get_client(client_id)
         if client is not None:
             return client
 
-        # Persistent registry lookup (Redis hget or file read)
-        registration = self._client_registry.load_one(client_id)
-        source = "persistent registry"
+        try:
+            registration = await asyncio.to_thread(self._legacy_registry.load_one, client_id)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("Legacy client registry lookup failed for %s: %s", client_id, exc)
+            registration = None
+
         if registration is None:
-            # Also check static registrations (cached at init)
-            for static in self._static_registrations:
-                if static.client_id == client_id:
-                    registration = static
-                    source = "static registrations"
-                    break
-        if registration is None:
+            logger.info("OAuth client %s not found; client must re-register", client_id)
             return None
 
-        proxy_client = self._registration_to_proxy_client(registration)
-
-        logger.info("Resolved client %s from %s", client_id, source)
-        return proxy_client
+        logger.warning(
+            "OAuth client %s resolved from legacy client registry "
+            "(not present in FastMCP client_storage); see DPE-1898",
+            client_id,
+        )
+        return self._registration_to_proxy_client(registration)
 
     async def register_client(self, client_info):
         # Ensure grant_types includes refresh_token — many MCP clients
@@ -192,22 +198,6 @@ class SessionAwareOAuthProxy(OAuthProxy):
         logger.debug("register_client called with: id=%s, redirect_uris=%s, grants=%s",
                      client_info.client_id, client_info.redirect_uris, client_info.grant_types)
         await super().register_client(client_info)
-
-        try:
-            registration = ClientRegistration(
-                client_id=client_info.client_id,
-                client_secret=_extract_secret(client_info.client_secret),
-                redirect_uris=[str(uri)
-                               for uri in (client_info.redirect_uris or [])],
-                grant_types=list(client_info.grant_types or [
-                                 "authorization_code", "refresh_token"]),
-            )
-            self._client_registry.save(registration)
-            logger.debug("Persisted OAuth client %s with redirect_uris=%s and grants=%s",
-                         client_info.client_id, registration.redirect_uris, registration.grant_types)
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.warning("Unable to persist OAuth client %s: %s",
-                           client_info.client_id, exc)
 
     async def _show_consent_page(self, request):
         """Add the data-use notice and acknowledgement to the consent page."""
@@ -273,15 +263,6 @@ class SessionAwareOAuthProxy(OAuthProxy):
                         "Removed empty state parameter from callback redirect")
 
         return result
-
-
-def _extract_secret(secret: Any) -> Optional[str]:
-    if secret is None:
-        return None
-    try:
-        return secret.get_secret_value()  # type: ignore[attr-defined]
-    except AttributeError:
-        return secret  # type: ignore[return-value]
 
 
 __all__ = ["SessionAwareOAuthProxy"]

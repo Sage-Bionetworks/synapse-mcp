@@ -82,16 +82,15 @@ To run the test suite, use `pytest`:
 uv run pytest
 ```
 
-### Redis session storage smoke test
+### Legacy OAuth client audit (DPE-1635)
 
-If you have a live Redis instance available, run the smoke test to validate connectivity and TTL behaviour:
+OAuth clients now live only in FastMCP's encrypted `client_storage`. Clients registered before 2026-04-10 may exist only in the legacy registry (Redis hash `synapse_mcp:client_registry`), which the server still reads as a fallback and logs a WARNING for each hit. To count them, run inside a deployed task (it needs `REDIS_URL` and `SYNAPSE_OAUTH_CLIENT_SECRET`):
 
 ```bash
-export REDIS_URL="redis://localhost:6379/0"
-python scripts/smoke_redis_session_storage.py
+python scripts/audit_legacy_oauth_clients.py
 ```
 
-The script exercises token creation, replacement, expiration, and cleanup. It exits non-zero if anything fails.
+It is read-only and prints client IDs and counts only. Exit code 0 means no legacy-only clients, so the fallback can be removed (DPE-1898).
 
 ## Code Architecture
 
