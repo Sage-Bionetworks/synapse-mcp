@@ -1785,7 +1785,8 @@ async def update_entity(
         Field(
             description=(
                 "Provenance/activity that produced this entity. Not "
-                "supported on folders or projects. Cannot be cleared here."
+                "supported on folders, projects or Docker repositories. "
+                "Cannot be cleared here."
             )
         ),
     ] = UNSET,

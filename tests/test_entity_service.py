@@ -1140,6 +1140,36 @@ class TestUpdateEntityComponentWrites:
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     @patch(f"{SVC}.Annotations")
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
+    async def test_given_unchanged_fields_then_no_fields_saved_claim(
+        self, mock_ops_get, mock_annotations, mock_get_client
+    ):
+        # A supplied field equal to the stored value writes nothing, so a
+        # later annotation failure must not claim the fields were saved.
+        from synapseclient.models import Folder
+
+        mock_get_client.return_value = MagicMock()
+        mock_ops_get.return_value = _fetched(
+            Folder, name="F", description="same"
+        )
+        mock_annotations.return_value.store_async = AsyncMock(
+            side_effect=_http_error(400, "400 Client Error: invalid key")
+        )
+
+        result = await EntityService.update_entity(
+            MagicMock(),
+            "syn1",
+            name="F",
+            description="same",
+            annotations={"bad key!": ["x"]},
+        )
+
+        assert result["error"] == (
+            "Annotations were not saved: 400 Client Error: invalid key"
+        )
+
+    @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
+    @patch(f"{SVC}.Annotations")
+    @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)
     async def test_given_non_http_annotation_failure_then_error_without_status(
         self, mock_ops_get, mock_annotations, mock_get_client
     ):
@@ -1248,7 +1278,9 @@ class TestUpdateEntityComponentWrites:
         mock_annotations.assert_not_called()
         assert result["annotations"] == {"tissue": ["brain"]}
 
-    @pytest.mark.parametrize("model_name", ["Folder", "Project"])
+    @pytest.mark.parametrize(
+        "model_name", ["Folder", "Project", "DockerRepository"]
+    )
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)
     @patch(f"{SVC}.Annotations")
     @patch(f"{SVC}.operations_get_async", new_callable=AsyncMock)

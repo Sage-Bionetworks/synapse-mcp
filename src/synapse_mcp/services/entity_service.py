@@ -749,8 +749,8 @@ class EntityService:
         Synapse has no transaction across these writes. If a later write
         fails, the error message says which earlier parts were saved.
         Annotations are only written when they differ from the stored
-        ones. Provenance is rejected for Folder and Project, which have
-        no activity in synapseclient. On success, the returned
+        ones. Provenance is rejected for Folder, Project and
+        DockerRepository, which have no activity in synapseclient. On success, the returned
         annotations and activity are the values Synapse returned. The
         returned ``etag`` can predate the provenance link, because the
         activity endpoints don't return the entity's new etag.
@@ -773,7 +773,7 @@ class EntityService:
                 list of values); null or {} clears all annotations.
             provenance: Provenance/activity spec — ``name``, ``description``,
                 and ``used`` / ``executed`` lists of entity refs or URLs.
-                Not valid for folders or projects.
+                Not valid for folders, projects or Docker repositories.
             external_url: New external URL (file entities only).
             data_file_handle_id: New file handle to attach (file entities
                 only).
@@ -880,11 +880,16 @@ class EntityService:
             # a local upload — mirror create_entity's synapse_store guard.
             if external_url is not UNSET and hasattr(entity, "synapse_store"):
                 entity.synapse_store = False
+            # Only claim the fields were saved when they differ from the
+            # fetched entity; the SDK skips the metadata PUT otherwise.
+            fields_changed = fields_supplied and bool(
+                getattr(entity, "has_changed", True)
+            )
             # Annotations and activity stay as fetched here, so the SDK's
             # component store has nothing to write; they're written below.
             stored = await entity.store_async(synapse_client=client)
 
-            saved = ["entity fields were saved"] if fields_supplied else []
+            saved = ["entity fields were saved"] if fields_changed else []
             if annotations is not UNSET:
                 new_annotations = annotations or {}
                 if new_annotations != (stored.annotations or {}):
