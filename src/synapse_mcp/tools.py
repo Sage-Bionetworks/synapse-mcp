@@ -1784,8 +1784,9 @@ async def update_entity(
         Optional[ProvenanceSpec],
         Field(
             description=(
-                "Provenance/activity that produced this entity. Cannot be "
-                "cleared here."
+                "Provenance/activity that produced this entity. Not "
+                "supported on folders, projects or Docker repositories. "
+                "Cannot be cleared here."
             )
         ),
     ] = UNSET,
