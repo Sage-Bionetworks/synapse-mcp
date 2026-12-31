@@ -101,7 +101,11 @@ class RedisLegacyClientRegistry(LegacyClientRegistry):
         if not REDIS_AVAILABLE:  # pragma: no cover - defensive
             raise RuntimeError("Redis support not available - install redis package")
         self._namespace = namespace
-        self._redis = redis.Redis.from_url(redis_url, decode_responses=True)
+        # Fail fast: get_client consults this on every FastMCP miss, so a hung
+        # Valkey must not stall sign-in. RedisError is caught in load_one.
+        self._redis = redis.Redis.from_url(
+            redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2
+        )
 
     def list_client_ids(self) -> list[str]:
         return sorted(self._redis.hkeys(self._namespace))
@@ -132,7 +136,7 @@ def create_legacy_client_registry(env: Optional[Mapping[str, str]] = None) -> Le
         backend = "redis" if env.get("REDIS_URL") else "file"
 
     if backend == "redis":
-        redis_url = env.get("SYNAPSE_MCP_CLIENT_REGISTRY_REDIS_URL") or env.get("REDIS_URL")
+        redis_url = env.get("REDIS_URL")
         if redis_url and REDIS_AVAILABLE:
             logger.info("Legacy client registry (read-only): Redis at %s", _redact_redis_url(redis_url))
             return RedisLegacyClientRegistry(redis_url)

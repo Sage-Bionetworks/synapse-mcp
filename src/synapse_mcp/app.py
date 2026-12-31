@@ -1,16 +1,19 @@
 """Core MCP application setup."""
 
+from base64 import b64encode
 from datetime import datetime, timezone
+from importlib.resources import files
 import json
 import logging
 import os
 from urllib.parse import urlparse
 
-from fastmcp import FastMCP
+from mcp.types import Icon
 from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
+from .chatgpt import CHATGPT_PATH, SynapseFastMCP
 from .oauth import create_oauth_proxy
 from .auth_middleware import OAuthTokenMiddleware, PATAuthMiddleware
 
@@ -56,9 +59,10 @@ class _OAuthFixupMiddleware:
         if scope["method"] == "GET" and scope["path"] in (
             "/.well-known/oauth-authorization-server",
             "/.well-known/oauth-authorization-server/mcp",
+            f"/.well-known/oauth-authorization-server{CHATGPT_PATH}",
         ):
             # Rewrite the path-scoped URL to the root so the downstream
-            # FastMCP OAuth handler serves the metadata for both paths.
+            # FastMCP OAuth handler serves the metadata for every path.
             scope["path"] = "/.well-known/oauth-authorization-server"
             await self._handle_metadata(scope, receive, send)
             return
@@ -312,9 +316,22 @@ _INSTRUCTIONS = (
     "Each connection must authenticate with a Synapse."
 )
 
+# Shown on the sign-in page and sent to MCP clients. Embedded as a data URI so
+# the page needs no extra request or image host.
+_LOGO_SVG = (files("synapse_mcp") / "assets" / "synapse-logo.svg").read_bytes()
+_BRANDING = {
+    "website_url": "https://www.synapse.org",
+    "icons": [
+        Icon(
+            src=f"data:image/svg+xml;base64,{b64encode(_LOGO_SVG).decode()}",
+            mimeType="image/svg+xml",
+        )
+    ],
+}
+
 if auth and has_oauth:
     # Production mode: OAuth authentication
-    mcp = FastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=auth)
+    mcp = SynapseFastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=auth, **_BRANDING)
     mcp.add_middleware(OAuthTokenMiddleware())
 
     logger.info("Server configured for OAuth authentication (production mode)")
@@ -330,7 +347,7 @@ if auth and has_oauth:
 
 elif has_pat:
     # Development mode: PAT authentication
-    mcp = FastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=None)
+    mcp = SynapseFastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=None, **_BRANDING)
     mcp.add_middleware(PATAuthMiddleware())
 
     logger.info("Server configured for PAT authentication (development mode)")

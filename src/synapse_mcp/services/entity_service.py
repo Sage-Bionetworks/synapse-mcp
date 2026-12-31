@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from fastmcp import Context
 from synapseclient.models import (
+    Annotations,
     Column,
     ColumnType,
     Dataset,
@@ -44,6 +45,7 @@ from ..tool_types import (
 )
 from .tool_service import (
     error_boundary,
+    error_from_exception,
     serialize_model,
     synapse_client,
 )
@@ -738,9 +740,20 @@ class EntityService:
         """Update a Synapse entity's metadata, annotations, or provenance.
 
         Resolves the entity to its concrete type, applies the provided
-        fields, and stores. Annotations and provenance (Activity) are just
-        attributes persisted on the entity's store — there is no separate
-        provenance write path.
+        fields, and stores them. Annotations and provenance are then
+        written explicitly, in that order, so a rejected write surfaces
+        as an error. (synapseclient's own component store only logs
+        those failures for File, Folder, Project and Link, which made a
+        failed write look like a success.)
+
+        Synapse has no transaction across these writes. If a later write
+        fails, the error message says which earlier parts were saved.
+        Annotations are only written when they differ from the stored
+        ones. Provenance is rejected for Folder, Project and
+        DockerRepository, which have no activity in synapseclient. On success, the returned
+        annotations and activity are the values Synapse returned. The
+        returned ``etag`` can predate the provenance link, because the
+        activity endpoints don't return the entity's new etag.
 
         Each optional field is only touched when supplied. Passing an
         explicit ``null`` clears that field: ``description=null`` blanks
@@ -760,6 +773,7 @@ class EntityService:
                 list of values); null or {} clears all annotations.
             provenance: Provenance/activity spec — ``name``, ``description``,
                 and ``used`` / ``executed`` lists of entity refs or URLs.
+                Not valid for folders, projects or Docker repositories.
             external_url: New external URL (file entities only).
             data_file_handle_id: New file handle to attach (file entities
                 only).
@@ -826,16 +840,27 @@ class EntityService:
             }
         async with synapse_client(ctx) as client:
             entity = await _resolve_entity(entity_id, client)
+            if provenance is not UNSET and not hasattr(entity, "activity"):
+                return {
+                    "error": (
+                        "'provenance' is not valid for a "
+                        f"{type(entity).__name__}."
+                    ),
+                    "error_type": "ValueError",
+                    "entity_id": entity_id,
+                }
+            fields_supplied = any(
+                value is not UNSET
+                for value in (name, parent_id, description)
+            ) or any(
+                value is not UNSET for value in type_specific.values()
+            )
             if name is not UNSET:
                 entity.name = name
             if parent_id is not UNSET:
                 entity.parent_id = parent_id
             if description is not UNSET:
                 entity.description = description
-            if annotations is not UNSET:
-                entity.annotations = annotations or {}
-            if provenance is not UNSET:
-                entity.activity = EntityService._build_activity(provenance)
             for field, value in type_specific.items():
                 if value is UNSET:
                     continue
@@ -855,8 +880,87 @@ class EntityService:
             # a local upload — mirror create_entity's synapse_store guard.
             if external_url is not UNSET and hasattr(entity, "synapse_store"):
                 entity.synapse_store = False
+            # Only claim the fields were saved when they differ from the
+            # fetched entity; the SDK skips the metadata PUT otherwise.
+            fields_changed = fields_supplied and bool(
+                getattr(entity, "has_changed", True)
+            )
+            # Annotations and activity stay as fetched here, so the SDK's
+            # component store has nothing to write; they're written below.
             stored = await entity.store_async(synapse_client=client)
+
+            saved = ["entity fields were saved"] if fields_changed else []
+            if annotations is not UNSET:
+                new_annotations = annotations or {}
+                if new_annotations != (stored.annotations or {}):
+                    try:
+                        await EntityService._store_annotations(
+                            stored, new_annotations, client
+                        )
+                    except Exception as exc:
+                        not_done = ["annotations were not saved"]
+                        if provenance is not UNSET:
+                            not_done.append("provenance was not attempted")
+                        return EntityService._partial_write_error(
+                            exc, entity_id, saved + not_done
+                        )
+                    saved.append("annotations were saved")
+            if provenance is not UNSET:
+                try:
+                    await EntityService._store_provenance(
+                        stored, EntityService._build_activity(provenance), client
+                    )
+                except Exception as exc:
+                    return EntityService._partial_write_error(
+                        exc,
+                        entity_id,
+                        saved + [
+                            "provenance was not linked (an activity record "
+                            "may have been created)"
+                        ],
+                    )
             return serialize_model(stored)
+
+    @staticmethod
+    async def _store_annotations(
+        entity: Any, annotations: Dict[str, List[Any]], client
+    ) -> None:
+        """Replace an entity's annotations; raise if Synapse rejects them.
+
+        Mirrors the SDK's ``_store_activity_and_annotations`` call, but
+        lets the exception propagate instead of logging it. Updates the
+        entity in place with the annotations and etag Synapse returned.
+        """
+        result = await Annotations(
+            id=entity.id, etag=entity.etag, annotations=annotations
+        ).store_async(synapse_client=client)
+        entity.annotations = result.annotations
+        entity.etag = result.etag
+
+    @staticmethod
+    async def _store_provenance(
+        entity: Any, activity: Activity, client
+    ) -> None:
+        """Store an activity and link it as the entity's provenance.
+
+        Raises if Synapse rejects either step. Updates ``entity.activity``
+        with the activity Synapse returned.
+        """
+        entity.activity = await activity.store_async(
+            parent=entity, synapse_client=client
+        )
+
+    @staticmethod
+    def _partial_write_error(
+        exc: BaseException, entity_id: str, stages: List[str]
+    ) -> Dict[str, Any]:
+        """Standard error dict whose message says which writes completed."""
+        summary = "; ".join(stages)
+        return error_from_exception(
+            exc,
+            message=f"{summary[:1].upper()}{summary[1:]}: {exc}",
+            entity_id=entity_id,
+        )
 
     @staticmethod
     def _build_activity(spec: ProvenanceSpec) -> Activity:

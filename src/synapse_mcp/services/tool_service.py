@@ -154,6 +154,44 @@ def serialize_model(obj: Any) -> Any:
     return str(obj)
 
 
+def error_from_exception(
+    exc: BaseException,
+    *,
+    message: Optional[str] = None,
+    **context: Any,
+) -> Dict[str, Any]:
+    """Build the standard tool error dict from an exception.
+
+    Shared by ``error_boundary`` and by service methods that catch an
+    exception to add context (e.g. which parts of a multi-step write
+    were saved) while keeping the same error shape.
+
+    Args:
+        exc: The exception that was raised.
+        message: Error text to use instead of ``str(exc)``.
+        **context: Extra keys for the dict (e.g. ``entity_id``).
+
+    Returns:
+        Dict with ``error``, ``error_type``, any ``context`` keys, and
+        ``status_code`` when the exception carries an HTTP response.
+    """
+    err: Dict[str, Any] = {
+        "error": str(exc) if message is None else message,
+        "error_type": type(exc).__name__,
+        **context,
+    }
+    # Surface any HTTP status code attached to the exception.
+    # SynapseHTTPError, requests.HTTPError, and httpx.HTTPError
+    # all share the ``exc.response.status_code`` shape; this
+    # branch fires for any of them.
+    response = getattr(exc, "response", None)
+    if response is not None:
+        status_code = getattr(response, "status_code", None)
+        if status_code is not None:
+            err["status_code"] = status_code
+    return err
+
+
 def error_boundary(
     *,
     error_context_keys: Tuple[str, ...] = (),
@@ -198,22 +236,7 @@ def error_boundary(
                 }
                 return [err] if wrap_errors else err
             except Exception as exc:
-                err = {
-                    "error": str(exc),
-                    "error_type": type(exc).__name__,
-                    **extra,
-                }
-                # Surface any HTTP status code attached to the exception.
-                # SynapseHTTPError, requests.HTTPError, and httpx.HTTPError
-                # all share the ``exc.response.status_code`` shape; this
-                # branch fires for any of them.
-                response = getattr(exc, "response", None)
-                if response is not None:
-                    status_code = getattr(
-                        response, "status_code", None
-                    )
-                    if status_code is not None:
-                        err["status_code"] = status_code
+                err = error_from_exception(exc, **extra)
                 return [err] if wrap_errors else err
 
         return wrapper

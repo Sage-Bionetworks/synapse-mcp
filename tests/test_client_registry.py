@@ -18,6 +18,7 @@ from synapse_mcp.oauth.client_registry import (
 class FakeRedis:
     def __init__(self):
         self.data: dict[str, dict[str, str]] = {}
+        self.from_url_calls: list[tuple[str, dict]] = []
 
     def hkeys(self, key: str):
         return list(self.data.get(key, {}).keys())
@@ -30,7 +31,8 @@ class FakeRedis:
 def fake_redis(monkeypatch):
     instance = FakeRedis()
 
-    def _from_url(url: str, decode_responses: bool = False):
+    def _from_url(url: str, **kwargs):
+        instance.from_url_calls.append((url, kwargs))
         return instance
 
     monkeypatch.setattr("synapse_mcp.oauth.client_registry.redis.Redis.from_url", _from_url)
@@ -51,12 +53,21 @@ def test_auto_backend_uses_redis_when_redis_url_set(fake_redis):
     assert isinstance(registry, RedisLegacyClientRegistry)
 
 
-def test_explicit_redis_backend_uses_registry_specific_url(fake_redis):
+def test_explicit_redis_backend_reads_redis_url_only(fake_redis):
     env = {
         "SYNAPSE_MCP_CLIENT_REGISTRY_BACKEND": "redis",
         "SYNAPSE_MCP_CLIENT_REGISTRY_REDIS_URL": "redis://other/0",
+        "REDIS_URL": "redis://localhost/0",
     }
     assert isinstance(create_legacy_client_registry(env), RedisLegacyClientRegistry)
+    assert [url for url, _ in fake_redis.from_url_calls] == ["redis://localhost/0"]
+
+
+def test_redis_registry_fails_fast_on_unreachable_valkey(fake_redis):
+    RedisLegacyClientRegistry("redis://localhost/0")
+    [(_, kwargs)] = fake_redis.from_url_calls
+    assert kwargs["socket_connect_timeout"] == 2
+    assert kwargs["socket_timeout"] == 2
 
 
 def test_file_backend_without_redis(tmp_path):

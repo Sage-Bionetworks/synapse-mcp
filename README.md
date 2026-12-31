@@ -122,9 +122,12 @@ Resources provide ready-to-present context that clients can pull without extra p
 - ✅ Use with enterprise AI deployments with data residency guarantees
 - ✅ Use with local/self-hosted AI models
 - ✅ Leverage responsible AI use training if provided
-- ❌ Avoid use with consumer AI services that may store or train on your data
+- ⚠️ If you are not on an enterprise AI plan, turn off model training in your AI tool's settings first
+- ❌ Do not use a consumer AI plan with controlled-access data or metadata ([Synapse data access types](https://docs.synapse.org/synapse-docs/data-access-types))
 
-**You are responsible for ensuring your usage complies with the [Synapse Terms of Service](https://www.synapse.org/TrustCenter:TermsOfService).**
+**The assistant may be able to create, change, share or delete things in Synapse on your behalf.** The remote server shows this notice on its sign-in page, and you must tick a box to confirm you've read it before you can continue.
+
+**You are responsible for ensuring your usage complies with the [Synapse governance policies](https://docs.synapse.org/synapse-docs/synapse-governance) and the [Synapse Terms of Service](https://www.synapse.org/TrustCenter:TermsOfService).**
 
 ## Getting Started
 
@@ -160,6 +163,10 @@ Most MCP-compatible clients accept a JSON configuration block. Add the following
 Go to **Settings > Connectors > Add custom connector** and enter the URL `https://mcp.synapse.org/mcp`.
 
 <img width="664" height="146" alt="Claude Desktop connector setup" src="https://github.com/user-attachments/assets/fcfe54ba-1c1c-4fa8-9bae-c198cffff6ce" />
+
+#### ChatGPT
+
+`https://mcp.synapse.org/chatgpt` is a read-only address for the ChatGPT plugin. It lists five tools: `search_synapse`, `get_entity`, `get_entity_annotations`, `get_entity_children` and `get_entity_provenance`. It runs in the same application and uses the same sign-in as `/mcp`.
 
 #### Claude Code (CLI)
 
