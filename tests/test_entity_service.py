@@ -233,8 +233,9 @@ class TestGetChildren:
     async def test_given_any_container_when_listed_then_every_child_type_is_requested(
         self, mock_get_client
     ):
-        # Every type the old sync-based listing returned, plus links and
-        # record sets. A type missing here is silently dropped by Synapse.
+        # Every type the old sync-based listing returned, plus links, record
+        # sets and search indexes. A type missing here is silently dropped
+        # by Synapse.
         client = _client_returning({"page": []})
         mock_get_client.return_value = client
 
@@ -243,7 +244,7 @@ class TestGetChildren:
         assert set(_posted_body(client)["includeTypes"]) == {
             "folder", "file", "table", "entityview", "submissionview",
             "dataset", "datasetcollection", "materializedview",
-            "virtualtable", "dockerrepo", "link", "recordset",
+            "virtualtable", "dockerrepo", "link", "recordset", "searchindex",
         }
 
     @patch(f"{TS}.get_synapse_client", new_callable=AsyncMock)

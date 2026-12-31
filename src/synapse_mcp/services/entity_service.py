@@ -99,6 +99,7 @@ _CHILD_ENTITY_TYPES = (
     "materializedview",
     "virtualtable",
     "recordset",
+    "searchindex",
 )
 
 
