@@ -212,37 +212,26 @@ The Docker image from this repo is the deployment artifact. See the Docker secti
 
 A change goes to prod only after the exact commit has run on dev and staging twice: once as a pre-release build, then as the official release.
 
+```mermaid
+flowchart TD
+    A["Issue → PR → review"] --> B["Squash-merge to main"]
+    B --> C["Cut pre-release vX.Y.Z-rc.N<br/>CI → ghcr …:vX.Y.Z-rc.N-prerelease"]
+    C --> D["Infra PR → dev: pin the rc image<br/>merge → deploy-dev<br/>dev → stage → deploy-stage"]
+    D --> E{"Verify on<br/>dev + staging"}
+    E -- "issues" --> F["Fix PR → main<br/>cut rc.N+1"]
+    F --> D
+    E -- "all good" --> H["Cut release vX.Y.Z at the rc's commit<br/>CI → ghcr …:vX.Y.Z"]
+    H --> I["Infra PR → dev: bump to vX.Y.Z<br/>merge → deploy-dev<br/>dev → stage → deploy-stage"]
+    I --> J["Verify again"]
+    J --> K["Infra PR stage → prod<br/>merge → deploy-prod"]
+
+    classDef app fill:#e8f0fe,stroke:#4a6fa5,color:#1a1a1a
+    classDef infra fill:#fff4e5,stroke:#c77c02,color:#1a1a1a
+    class A,B,C,F,H app
+    class D,E,I,J,K infra
 ```
- synapse-mcp                                synapse-mcp-infra
- ───────────                                ─────────────────
- issue → PR → review → squash-merge to main
-                │
-                ▼
- cut pre-release vX.Y.Z-rc.N
- (CI → ghcr …:vX.Y.Z-rc.N-prerelease) ───►  PR → dev: pin the rc image
-                                            merge        → deploy-dev
-                                            dev → stage  → deploy-stage
-                                                 │
-                                                 ▼
-                                            verify on dev + staging
-                                                 │
-                        ┌──── issues? ───────────┤
-                        ▼                        │ all good
- fix PR → main → cut rc.N+1                      │
- (back to "PR → dev")                            │
-                ┌────────────────────────────────┘
-                ▼
- cut release vX.Y.Z at the rc's commit
- (CI → ghcr …:vX.Y.Z)                ───►  PR → dev: bump to vX.Y.Z
-                                            merge        → deploy-dev
-                                            dev → stage  → deploy-stage
-                                                 │
-                                                 ▼
-                                            verify again
-                                                 │
-                                                 ▼
-                                            PR stage → prod → deploy-prod
-```
+
+Blue steps happen in this repo; orange steps happen in [synapse-mcp-infra](https://github.com/Sage-Bionetworks-IT/synapse-mcp-infra).
 
 Rules:
 
