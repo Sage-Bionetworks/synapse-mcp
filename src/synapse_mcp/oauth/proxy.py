@@ -26,9 +26,11 @@ DATA_ACCESS_TYPES_URL = "https://docs.synapse.org/synapse-docs/data-access-types
 TERMS_URL = "https://www.synapse.org/TrustCenter:TermsOfService"
 _LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"'
 
-# The last bullet of the notice. A sign-in whose scopes lack "modify" (every
+# The last bullet of the notice. A sign-in granted only these scopes (every
 # /chatgpt sign-in) gets a token that can't change anything in Synapse, so its
-# page says so instead of warning about write access (DPE-1926).
+# page says so instead of warning about write access (DPE-1926). Any other
+# scope, known or not, keeps the warning.
+READ_ONLY_SCOPES = frozenset({"openid", "view"})
 WRITE_ACCESS_HTML = """<li>The assistant may be able to create, change, share or delete
                 things in Synapse on your behalf.</li>"""
 READ_ONLY_HTML = """<li>With this sign-in, the assistant can only read things in
@@ -239,19 +241,19 @@ class SessionAwareOAuthProxy(OAuthProxy):
         return response
 
     async def _is_read_only_sign_in(self, txn_id: Optional[str]) -> bool:
-        """Whether this sign-in's saved scopes leave out "modify".
+        """Whether this sign-in's saved scopes are all in ``READ_ONLY_SCOPES``.
 
         ``authorize`` has already replaced a /chatgpt sign-in's scopes with
         ``openid view``. A sign-in with no saved scopes keeps the write-access
         warning, as does one whose transaction can't be read. FastMCP sends a
         no-scope sign-in to Synapse with ``required_scopes``, which lack
         "modify" today, so that warning is stricter than needed; it is kept on
-        purpose, so the main address's page only changes when a client opts
-        out of "modify" (DPE-1926).
+        purpose, so the main address's page only changes when a client asks
+        for read-only scopes (DPE-1926).
         """
         txn = await self._transaction_store.get(key=txn_id) if txn_id else None
         scopes = txn.scopes if txn else []
-        return bool(scopes) and "modify" not in scopes
+        return bool(scopes) and set(scopes) <= READ_ONLY_SCOPES
 
     async def _submit_consent(self, request):
         """Refuse approval unless the acknowledgement box was ticked."""

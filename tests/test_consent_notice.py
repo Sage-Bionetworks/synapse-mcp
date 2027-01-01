@@ -6,7 +6,7 @@ import functools
 import hashlib
 import re
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from starlette.testclient import TestClient
@@ -161,6 +161,23 @@ def test_unreadable_sign_in_keeps_write_access(server, txn_id):
     client, proxy = server
     check = functools.partial(proxy._is_read_only_sign_in, txn_id)
     assert client.portal.call(check) is False
+
+
+@pytest.mark.parametrize("scopes", [["openid", "view", "authorize"], ["openid", "download"]])
+def test_other_scopes_keep_write_access(server, sign_in, scopes):
+    """Only openid and view count as read-only; any other scope keeps the warning."""
+    client, proxy = server
+    url = sign_in(f"{BASE_URL}/mcp", "openid view")[1]
+    [txn_id] = parse_qs(urlparse(url).query)["txn_id"]
+
+    async def save_scopes():
+        txn = await proxy._transaction_store.get(key=txn_id)
+        txn.scopes = scopes
+        await proxy._transaction_store.put(key=txn_id, value=txn, ttl=60)
+
+    client.portal.call(save_scopes)
+    assert client.portal.call(proxy._is_read_only_sign_in, txn_id) is False
+    assert WRITE_ACCESS in notice_text(client.get(url).text)
 
 
 def test_content_length_matches_the_page(consent):
