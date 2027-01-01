@@ -251,7 +251,12 @@ class SessionAwareOAuthProxy(OAuthProxy):
         purpose, so the main address's page only changes when a client asks
         for read-only scopes (DPE-1926).
         """
-        txn = await self._transaction_store.get(key=txn_id) if txn_id else None
+        try:
+            txn = await self._transaction_store.get(key=txn_id) if txn_id else None
+        except Exception:
+            logger.warning("Could not read sign-in %s to choose the notice; "
+                           "showing the write-access warning", txn_id, exc_info=True)
+            return False
         scopes = txn.scopes if txn else []
         return bool(scopes) and set(scopes) <= READ_ONLY_SCOPES
 

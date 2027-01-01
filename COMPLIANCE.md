@@ -27,7 +27,7 @@ When you use this server with external, cloud-based AI models:
 
 The assistant may be able to create, change, share or delete things in Synapse on your behalf.
 
-A sign-in that asks only for Synapse's `openid` and `view` scopes, as every sign-in for the read-only `/chatgpt` address does, can't change anything. Its sign-in page says instead: "With this sign-in, the assistant can only read things in Synapse. It can't make changes on your behalf."
+A sign-in granted only Synapse's `openid` and `view` scopes (every sign-in for the read-only `/chatgpt` address, whatever it asks for, and a `/mcp` sign-in that asks for just those two) can't change anything. Its sign-in page says instead: "With this sign-in, the assistant can only read things in Synapse. It can't make changes on your behalf."
 
 ### Sign-in notice
 

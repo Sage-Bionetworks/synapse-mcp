@@ -163,6 +163,19 @@ def test_unreadable_sign_in_keeps_write_access(server, txn_id):
     assert client.portal.call(check) is False
 
 
+def test_storage_error_keeps_write_access(server, monkeypatch, caplog):
+    """If the saved sign-in can't be read, warn about write access and log it."""
+    client, proxy = server
+
+    async def fail(**_):
+        raise TimeoutError("redis timed out")
+
+    monkeypatch.setattr(proxy._transaction_store, "get", fail)
+    with caplog.at_level("WARNING", logger="synapse_mcp.oauth"):
+        assert client.portal.call(proxy._is_read_only_sign_in, "some-sign-in") is False
+    assert "Could not read sign-in some-sign-in" in caplog.text
+
+
 @pytest.mark.parametrize("scopes", [["openid", "view", "authorize"], ["openid", "download"]])
 def test_other_scopes_keep_write_access(server, sign_in, scopes):
     """Only openid and view count as read-only; any other scope keeps the warning."""

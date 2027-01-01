@@ -125,7 +125,7 @@ Resources provide ready-to-present context that clients can pull without extra p
 - ⚠️ If you are not on an enterprise AI plan, turn off model training in your AI tool's settings first
 - ❌ Do not use a consumer AI plan with controlled-access data or metadata ([Synapse data access types](https://docs.synapse.org/synapse-docs/data-access-types))
 
-**The assistant may be able to create, change, share or delete things in Synapse on your behalf.** The remote server shows this notice on its sign-in page, and you must tick a box to confirm you've read it before you can continue. A sign-in that asks only for Synapse's `openid` and `view` scopes, as every sign-in for the read-only `/chatgpt` address does, can't change anything, so its page says instead: "With this sign-in, the assistant can only read things in Synapse. It can't make changes on your behalf."
+**The assistant may be able to create, change, share or delete things in Synapse on your behalf.** The remote server shows this notice on its sign-in page, and you must tick a box to confirm you've read it before you can continue. A sign-in granted only Synapse's `openid` and `view` scopes (every sign-in for the read-only `/chatgpt` address, whatever it asks for, and a `/mcp` sign-in that asks for just those two) can't change anything, so its page says instead: "With this sign-in, the assistant can only read things in Synapse. It can't make changes on your behalf."
 
 **You are responsible for ensuring your usage complies with the [Synapse governance policies](https://docs.synapse.org/synapse-docs/synapse-governance) and the [Synapse Terms of Service](https://www.synapse.org/TrustCenter:TermsOfService).**
 
