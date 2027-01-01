@@ -207,3 +207,44 @@ Production is deployed to AWS ECS via CloudFormation. Infrastructure configurati
 > **https://github.com/Sage-Bionetworks-IT/synapse-mcp-infra**
 
 The Docker image from this repo is the deployment artifact. See the Docker section above for build instructions.
+
+### Release and verification flow
+
+A change goes to prod only after the exact commit has run on dev and staging twice: once as a pre-release build, then as the official release.
+
+```mermaid
+flowchart TD
+    A["Issue → PR → review"] --> B["Squash-merge to main"]
+    B --> C["Cut pre-release vX.Y.Z-rc.N<br/>CI → ghcr …:vX.Y.Z-rc.N-prerelease"]
+    C --> D["Infra PR → dev: pin the rc image<br/>merge → deploy-dev<br/>dev → stage → deploy-stage"]
+    D --> E{"Verify on<br/>dev + staging"}
+    E -- "issues" --> F["Fix PR → main<br/>cut rc.N+1"]
+    F --> D
+    E -- "all good" --> H["Cut release vX.Y.Z at the rc's commit<br/>CI → ghcr …:vX.Y.Z"]
+    H --> I["Infra PR → dev: bump to vX.Y.Z<br/>merge → deploy-dev<br/>dev → stage → deploy-stage"]
+    I --> J["Verify again"]
+    J --> K["Infra PR stage → prod<br/>merge → deploy-prod"]
+
+    classDef app fill:#e8f0fe,stroke:#4a6fa5,color:#1a1a1a
+    classDef infra fill:#fff4e5,stroke:#c77c02,color:#1a1a1a
+    class A,B,C,F,H app
+    class D,E,I,J,K infra
+```
+
+Blue steps happen in this repo; orange steps happen in [synapse-mcp-infra](https://github.com/Sage-Bionetworks-IT/synapse-mcp-infra).
+
+Rules:
+
+- **Pre-release tags.** Use `vX.Y.Z-rc.N` for builds of `main` and `vX.Y.Z-prNN.N` for builds of an unmerged PR branch. Create them with `gh release create <tag> --prerelease --target <sha>`. CI pushes the image as `<tag>-prerelease`.
+- **The official release is the tested commit.** Create `vX.Y.Z` with `--target <rc sha>`, not whatever `main` is by then, so prod gets exactly what was verified.
+- **One image pin for every environment.** `container_location` in the infra `app.py` is shared by dev, stage and prod. Don't promote `stage` to `prod` while it's pinned to a pre-release. Bump to the official release first.
+- **Deploys only run in CI.** Merging to `dev`, pushing `stage` and merging to `prod` trigger `deploy-dev`, `deploy-stage` and `deploy-prod`. Don't run `cdk deploy` by hand.
+- **Infra PR bodies carry the evidence.** Link the release and the image build (with digest), show `cdk synth` rendering the expected image, and for the official bump, say which rc it replaces and that rc passed verification.
+
+Verification checklist, for dev and staging (add release-specific checks in the infra PR):
+
+1. `/health`, `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource/mcp` return 200.
+2. A client connected before the deploy (Claude Code or Claude Desktop) keeps working without signing in again.
+3. A new connection can sign in, the data-use notice and checkbox show, and Deny works without ticking the box.
+4. `/chatgpt` lists its five read-only tools.
+5. CloudWatch shows no new errors in the app log group.
