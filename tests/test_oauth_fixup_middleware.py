@@ -1,11 +1,17 @@
 """Tests for _OAuthFixupMiddleware in app.py."""
 
+import base64
 import json
 import logging
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from key_value.aio.stores.memory import MemoryStore
+from starlette.applications import Starlette
 
 from synapse_mcp.app import _OAuthFixupMiddleware
+from synapse_mcp.oauth.proxy import SessionAwareOAuthProxy
 
 
 pytestmark = pytest.mark.anyio("asyncio")
@@ -364,3 +370,68 @@ class TestExistingFixupsStillApply:
 
         assert b"offline_access" not in seen["query_string"]
         assert b"scope=openid+view" in seen["query_string"]
+
+
+# ---------------------------------------------------------------------------
+# DPE-1927: /token rejections are logged with their reason
+# ---------------------------------------------------------------------------
+
+JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+CIMD_CLIENT_ID = "https://chatgpt.example.com/oauth/abc/client.json"
+
+
+def _b64url(data: dict) -> str:
+    raw = json.dumps(data).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _fake_assertion(aud="https://mcp.example.org/", kid="k1"):
+    """An unsigned JWT-shaped client assertion; its signature segment is a marker."""
+    header = {"alg": "RS256", "kid": kid, "typ": "JWT"}
+    claims = {"iss": CIMD_CLIENT_ID, "sub": CIMD_CLIENT_ID, "aud": aud,
+              "iat": 1_800_000_000, "exp": 1_800_000_300, "jti": "jti-1"}
+    return f"{_b64url(header)}.{_b64url(claims)}.SIGNATURE-MARKER-xyz"
+
+
+async def test_private_key_jwt_without_client_id_logs_the_reason(monkeypatch, caplog):
+    """Reproduces the app-review failure: FastMCP returns 401 "Missing client_id" for a
+    private_key_jwt request with no form client_id, and used to log nothing."""
+    monkeypatch.setattr(
+        "synapse_mcp.oauth.proxy.create_legacy_client_registry",
+        lambda *_, **__: SimpleNamespace(load_one=lambda _client_id: None),
+    )
+    proxy = SessionAwareOAuthProxy(
+        upstream_authorization_endpoint="https://auth",
+        upstream_token_endpoint="https://token",
+        upstream_client_id="client",
+        upstream_client_secret="secret",
+        redirect_path="/oauth/callback",
+        token_verifier=SimpleNamespace(required_scopes=[]),
+        base_url="http://localhost",
+        client_storage=MemoryStore(),
+    )
+    app = _OAuthFixupMiddleware(Starlette(routes=proxy.get_routes()))
+    form = {
+        "grant_type": "authorization_code",
+        "code": "auth-code-0123456789",
+        "redirect_uri": "https://chatgpt.example.com/connector/oauth/abc",
+        "code_verifier": "v" * 43,
+        "client_assertion_type": JWT_BEARER,
+        "client_assertion": _fake_assertion(),
+    }
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        with caplog.at_level(logging.INFO, logger="synapse_mcp.app"):
+            response = await client.post("/token", data=form)
+
+    assert response.status_code == 401
+    assert response.json()["error_description"] == "Missing client_id"
+    rejected = [r for r in caplog.records
+                if r.name == "synapse_mcp.app" and "/token rejected" in r.getMessage()]
+    assert len(rejected) == 1
+    assert rejected[0].levelno == logging.WARNING
+    message = rejected[0].getMessage()
+    assert 'error_description="Missing client_id"' in message
+    assert "client_id=(none)" in message
+    assert "client_assertion=yes" in message
