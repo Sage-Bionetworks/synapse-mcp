@@ -26,6 +26,14 @@ DATA_ACCESS_TYPES_URL = "https://docs.synapse.org/synapse-docs/data-access-types
 TERMS_URL = "https://www.synapse.org/TrustCenter:TermsOfService"
 _LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"'
 
+# The last bullet of the notice. A sign-in whose scopes lack "modify" (every
+# /chatgpt sign-in) gets a token that can't change anything in Synapse, so its
+# page says so instead of warning about write access (DPE-1926).
+WRITE_ACCESS_HTML = """<li>The assistant may be able to create, change, share or delete
+                things in Synapse on your behalf.</li>"""
+READ_ONLY_HTML = """<li>With this sign-in, the assistant can only read things in
+                Synapse. It can't make changes on your behalf.</li>"""
+
 # Wording pending governance sign-off (DPE-1901).
 DATA_USE_NOTICE_HTML = f"""
         <div class="info-box" role="note" style="text-align:left;
@@ -38,8 +46,7 @@ DATA_USE_NOTICE_HTML = f"""
                 or metadata.
                 <a href="{DATA_ACCESS_TYPES_URL}" {_LINK_ATTRS}>Synapse data
                 access types</a></li>
-                <li>The assistant may be able to create, change, share or delete
-                things in Synapse on your behalf.</li>
+                {{access}}
             </ul>
         </div>
 """
@@ -212,8 +219,11 @@ class SessionAwareOAuthProxy(OAuthProxy):
                 f"FastMCP consent page markup changed; missing {missing}. "
                 "The data-use notice cannot be shown, so sign-in is blocked."
             )
+        read_only = await self._is_read_only_sign_in(request.query_params.get("txn_id"))
+        notice = DATA_USE_NOTICE_HTML.format(
+            access=READ_ONLY_HTML if read_only else WRITE_ACCESS_HTML)
         for marker, replacement in (
-            (_CONSENT_FORM_MARKER, DATA_USE_NOTICE_HTML + _CONSENT_FORM_MARKER),
+            (_CONSENT_FORM_MARKER, notice + _CONSENT_FORM_MARKER),
             (_BUTTON_GROUP_MARKER, ACKNOWLEDGE_CHECKBOX_HTML + _BUTTON_GROUP_MARKER),
             # Deny must work without ticking the box.
             (_DENY_BUTTON_MARKER, _DENY_BUTTON_MARKER + " formnovalidate"),
@@ -222,6 +232,17 @@ class SessionAwareOAuthProxy(OAuthProxy):
         response.body = body.encode("utf-8")
         response.headers["content-length"] = str(len(response.body))
         return response
+
+    async def _is_read_only_sign_in(self, txn_id: Optional[str]) -> bool:
+        """Whether this sign-in's saved scopes leave out "modify".
+
+        ``authorize`` has already replaced a /chatgpt sign-in's scopes with
+        ``openid view``. A sign-in with no saved scopes keeps the write-access
+        warning, as does one whose transaction can't be read.
+        """
+        txn = await self._transaction_store.get(key=txn_id) if txn_id else None
+        scopes = txn.scopes if txn else []
+        return bool(scopes) and "modify" not in scopes
 
     async def _submit_consent(self, request):
         """Refuse approval unless the acknowledgement box was ticked."""

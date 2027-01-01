@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import functools
 import hashlib
 import re
 from types import SimpleNamespace
@@ -32,6 +33,8 @@ BASE_URL = "http://localhost:9000"
 CALLBACK = "http://localhost:1234/cb"
 WRITE_ACCESS = ("The assistant may be able to create, change, share or delete "
                 "things in Synapse on your behalf.")
+READ_ONLY = ("With this sign-in, the assistant can only read things in Synapse. "
+             "It can't make changes on your behalf.")
 
 # (resource, scope) for each kind of sign-in: the main address with no scope
 # or with "modify", and /chatgpt, asking for more than it is granted.
@@ -91,6 +94,7 @@ def sign_in(monkeypatch, tmp_path):
             assert url.startswith(f"{BASE_URL}/consent"), url
             return client, url, client.get(url)
 
+        start.proxy = proxy
         yield start
 
 
@@ -136,6 +140,32 @@ def test_notice_and_checkbox_are_shown(consent):
 def test_main_address_shows_write_access(sign_in, kind):
     page = sign_in(*kind)[2].text
     assert WRITE_ACCESS in notice_text(page)
+
+
+@pytest.mark.parametrize("scope", ["openid view modify", "openid view", None])
+def test_chatgpt_sign_in_says_read_only(sign_in, scope):
+    text = notice_text(sign_in(CHATGPT[0], scope)[2].text)
+    assert READ_ONLY in text
+    assert "create, change, share or delete" not in text
+
+
+def test_main_address_without_modify_says_read_only(sign_in):
+    text = notice_text(sign_in(f"{BASE_URL}/mcp", "openid view")[2].text)
+    assert READ_ONLY in text
+    assert WRITE_ACCESS not in text
+
+
+@pytest.mark.parametrize("kind", [MCP_DEFAULT, MCP_MODIFY], ids=["mcp-default", "mcp-modify"])
+def test_main_address_does_not_say_read_only(sign_in, kind):
+    assert READ_ONLY not in notice_text(sign_in(*kind)[2].text)
+
+
+@pytest.mark.parametrize("txn_id", [None, "no-such-sign-in"])
+def test_unreadable_sign_in_keeps_write_access(sign_in, txn_id):
+    """A sign-in that can't be read back is not treated as read-only."""
+    client = sign_in(*CHATGPT)[0]
+    check = functools.partial(sign_in.proxy._is_read_only_sign_in, txn_id)
+    assert client.portal.call(check) is False
 
 
 def test_content_length_matches_the_page(consent_response):
