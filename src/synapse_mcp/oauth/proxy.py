@@ -35,7 +35,7 @@ READ_ONLY_HTML = """<li>With this sign-in, the assistant can only read things in
                 Synapse. It can't make changes on your behalf.</li>"""
 
 # Wording pending governance sign-off (DPE-1901).
-DATA_USE_NOTICE_HTML = f"""
+_DATA_USE_NOTICE_TEMPLATE = f"""
         <div class="info-box" role="note" style="text-align:left;
         background:#fff7ed;border:1px solid #f97316;color:#7c2d12">
             <p><strong style="color:#c2410c">Before you continue</strong></p>
@@ -50,6 +50,12 @@ DATA_USE_NOTICE_HTML = f"""
             </ul>
         </div>
 """
+# The finished notice, keyed by whether the sign-in is read-only.
+DATA_USE_NOTICE_HTML = {
+    read_only: _DATA_USE_NOTICE_TEMPLATE.format(
+        access=READ_ONLY_HTML if read_only else WRITE_ACCESS_HTML)
+    for read_only in (False, True)
+}
 ACKNOWLEDGE_CHECKBOX_HTML = f"""
             <p style="text-align:left;margin:0 0 20px">
                 <label>
@@ -220,8 +226,7 @@ class SessionAwareOAuthProxy(OAuthProxy):
                 "The data-use notice cannot be shown, so sign-in is blocked."
             )
         read_only = await self._is_read_only_sign_in(request.query_params.get("txn_id"))
-        notice = DATA_USE_NOTICE_HTML.format(
-            access=READ_ONLY_HTML if read_only else WRITE_ACCESS_HTML)
+        notice = DATA_USE_NOTICE_HTML[read_only]
         for marker, replacement in (
             (_CONSENT_FORM_MARKER, notice + _CONSENT_FORM_MARKER),
             (_BUTTON_GROUP_MARKER, ACKNOWLEDGE_CHECKBOX_HTML + _BUTTON_GROUP_MARKER),
@@ -238,7 +243,11 @@ class SessionAwareOAuthProxy(OAuthProxy):
 
         ``authorize`` has already replaced a /chatgpt sign-in's scopes with
         ``openid view``. A sign-in with no saved scopes keeps the write-access
-        warning, as does one whose transaction can't be read.
+        warning, as does one whose transaction can't be read. FastMCP sends a
+        no-scope sign-in to Synapse with ``required_scopes``, which lack
+        "modify" today, so that warning is stricter than needed; it is kept on
+        purpose, so the main address's page only changes when a client opts
+        out of "modify" (DPE-1926).
         """
         txn = await self._transaction_store.get(key=txn_id) if txn_id else None
         scopes = txn.scopes if txn else []

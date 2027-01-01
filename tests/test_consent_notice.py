@@ -12,7 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from synapse_mcp import mcp
-from synapse_mcp.chatgpt import CHATGPT_TOOLS, SynapseFastMCP
+from synapse_mcp.chatgpt import SynapseFastMCP, chatgpt_tools
 from synapse_mcp.oauth.proxy import (
     _MARKERS,
     DATA_ACCESS_TYPES_URL,
@@ -45,8 +45,8 @@ SIGN_INS = {"mcp-default": MCP_DEFAULT, "mcp-modify": MCP_MODIFY, "chatgpt": CHA
 
 
 @pytest.fixture
-def sign_in(monkeypatch, tmp_path):
-    """Yield a function that starts a sign-in and returns (client, url, response)."""
+def server(monkeypatch, tmp_path):
+    """A running server with sign-in turned on: (client, proxy)."""
     registry = SimpleNamespace(load_one=lambda _: None)
     monkeypatch.setattr(
         "synapse_mcp.oauth.proxy.create_legacy_client_registry", lambda *_, **__: registry)
@@ -62,53 +62,52 @@ def sign_in(monkeypatch, tmp_path):
         base_url=BASE_URL,
         valid_scopes=["openid", "view", "modify"],
     )
-    server = SynapseFastMCP("Synapse MCP Server", auth=proxy)
-    for tool in asyncio.run(mcp.local_provider.list_tools()):
-        if tool.name in CHATGPT_TOOLS:
-            server.add_tool(tool)
-    with TestClient(server.http_app(), base_url=BASE_URL, follow_redirects=False) as client:
-        def start(resource=None, scope=None):
-            client_id = client.post("/register", json={
-                "client_name": "Test",
-                "redirect_uris": [CALLBACK],
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-                "token_endpoint_auth_method": "none",
-                "scope": "openid view modify",
-            }).json()["client_id"]
-            challenge = base64.urlsafe_b64encode(
-                hashlib.sha256(b"a" * 50).digest()).rstrip(b"=").decode()
-            params = {
-                "client_id": client_id,
-                "redirect_uri": CALLBACK,
-                "response_type": "code",
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "state": "s",
-            }
-            if resource:
-                params["resource"] = resource
-            if scope:
-                params["scope"] = scope
-            url = client.get("/authorize", params=params).headers["location"]
-            assert url.startswith(f"{BASE_URL}/consent"), url
-            return client, url, client.get(url)
+    app = SynapseFastMCP("Synapse MCP Server", auth=proxy)
+    for tool in asyncio.run(chatgpt_tools(mcp)):
+        app.add_tool(tool)
+    with TestClient(app.http_app(), base_url=BASE_URL, follow_redirects=False) as client:
+        yield client, proxy
 
-        start.proxy = proxy
-        yield start
+
+@pytest.fixture
+def sign_in(server):
+    """Return a function that starts a sign-in and returns (client, url, response)."""
+    client, _ = server
+
+    def start(resource=None, scope=None):
+        client_id = client.post("/register", json={
+            "client_name": "Test",
+            "redirect_uris": [CALLBACK],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": "openid view modify",
+        }).json()["client_id"]
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(b"a" * 50).digest()).rstrip(b"=").decode()
+        params = {
+            "client_id": client_id,
+            "redirect_uri": CALLBACK,
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "s",
+        }
+        if resource:
+            params["resource"] = resource
+        if scope:
+            params["scope"] = scope
+        url = client.get("/authorize", params=params).headers["location"]
+        assert url.startswith(f"{BASE_URL}/consent"), url
+        return client, url, client.get(url)
+
+    return start
 
 
 @pytest.fixture(params=list(SIGN_INS.values()), ids=list(SIGN_INS))
 def consent(request, sign_in):
-    """(client, consent_url, page) for each kind of sign-in."""
-    client, url, response = sign_in(*request.param)
-    return client, url, response.text
-
-
-@pytest.fixture(params=list(SIGN_INS.values()), ids=list(SIGN_INS))
-def consent_response(request, sign_in):
-    """The consent page response for each kind of sign-in."""
-    return sign_in(*request.param)[2]
+    """(client, consent_url, response) for each kind of sign-in."""
+    return sign_in(*request.param)
 
 
 def notice_text(page):
@@ -118,17 +117,18 @@ def notice_text(page):
 
 
 def submit(consent, **fields):
-    client, url, page = consent
-    hidden = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]+)"', page))
+    client, url, response = consent
+    hidden = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]+)"', response.text))
     return client.post(url, data={**hidden, "submit": "true", **fields})
 
 
 def test_notice_and_checkbox_are_shown(consent):
-    page = consent[2]
+    page = consent[2].text
     form = page[page.index('<form id="consentForm"'):page.index("</form>")]
     notice = page[page.index("Before you continue"):page.index('<form id="consentForm"')]
-    assert "turn off model training" in notice_text(page)
-    assert "controlled-access data or metadata" in notice_text(page)
+    text = notice_text(page)
+    assert "turn off model training" in text
+    assert "controlled-access data or metadata" in text
     assert f'href="{DATA_ACCESS_TYPES_URL}"' in notice
     assert re.search(r'name="ai_policy_ack"[^>]*required', form)
     assert re.search(r'value="deny" formnovalidate', form)
@@ -138,38 +138,34 @@ def test_notice_and_checkbox_are_shown(consent):
 
 @pytest.mark.parametrize("kind", [MCP_DEFAULT, MCP_MODIFY], ids=["mcp-default", "mcp-modify"])
 def test_main_address_shows_write_access(sign_in, kind):
-    page = sign_in(*kind)[2].text
-    assert WRITE_ACCESS in notice_text(page)
+    text = notice_text(sign_in(*kind)[2].text)
+    assert WRITE_ACCESS in text
+    assert READ_ONLY not in text
 
 
-@pytest.mark.parametrize("scope", ["openid view modify", "openid view", None])
-def test_chatgpt_sign_in_says_read_only(sign_in, scope):
-    text = notice_text(sign_in(CHATGPT[0], scope)[2].text)
+@pytest.mark.parametrize("resource, scope", [
+    (CHATGPT[0], "openid view modify"),
+    (CHATGPT[0], "openid view"),
+    (CHATGPT[0], None),
+    (f"{BASE_URL}/mcp", "openid view"),
+], ids=["chatgpt-modify", "chatgpt-view", "chatgpt-no-scope", "mcp-view"])
+def test_sign_in_without_modify_says_read_only(sign_in, resource, scope):
+    text = notice_text(sign_in(resource, scope)[2].text)
     assert READ_ONLY in text
     assert "create, change, share or delete" not in text
 
 
-def test_main_address_without_modify_says_read_only(sign_in):
-    text = notice_text(sign_in(f"{BASE_URL}/mcp", "openid view")[2].text)
-    assert READ_ONLY in text
-    assert WRITE_ACCESS not in text
-
-
-@pytest.mark.parametrize("kind", [MCP_DEFAULT, MCP_MODIFY], ids=["mcp-default", "mcp-modify"])
-def test_main_address_does_not_say_read_only(sign_in, kind):
-    assert READ_ONLY not in notice_text(sign_in(*kind)[2].text)
-
-
 @pytest.mark.parametrize("txn_id", [None, "no-such-sign-in"])
-def test_unreadable_sign_in_keeps_write_access(sign_in, txn_id):
+def test_unreadable_sign_in_keeps_write_access(server, txn_id):
     """A sign-in that can't be read back is not treated as read-only."""
-    client = sign_in(*CHATGPT)[0]
-    check = functools.partial(sign_in.proxy._is_read_only_sign_in, txn_id)
+    client, proxy = server
+    check = functools.partial(proxy._is_read_only_sign_in, txn_id)
     assert client.portal.call(check) is False
 
 
-def test_content_length_matches_the_page(consent_response):
-    assert int(consent_response.headers["content-length"]) == len(consent_response.content)
+def test_content_length_matches_the_page(consent):
+    response = consent[2]
+    assert int(response.headers["content-length"]) == len(response.content)
 
 
 def test_approve_without_acknowledgement_is_refused(consent):
