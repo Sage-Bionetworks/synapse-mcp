@@ -1,13 +1,14 @@
 """Tests for _OAuthFixupMiddleware in app.py."""
 
 import json
+import logging
 
 import pytest
 
 from synapse_mcp.app import _OAuthFixupMiddleware
 
 
-pytestmark = pytest.mark.anyio
+pytestmark = pytest.mark.anyio("asyncio")
 
 # Expected sorted scopes_supported list
 SCOPES_SUPPORTED = ["modify", "openid", "view"]
@@ -219,3 +220,147 @@ class TestPathScopedMetadataAlias:
         assert captured_paths == [
             "/.well-known/oauth-authorization-server"
         ]
+
+
+# ---------------------------------------------------------------------------
+# Requests that must pass through the middleware unchanged
+# ---------------------------------------------------------------------------
+
+TOKEN_FORM = (
+    b"grant_type=authorization_code&code=auth-code-0123456789"
+    b"&code_verifier=" + b"v" * 43 + b"&client_id=client-abc"
+)
+
+
+async def _call(middleware, method, path, body=b"", headers=(), query_string=b"", chunks=1):
+    """Send one HTTP request through ``middleware`` and collect what the client gets.
+
+    ``chunks`` splits the request body across that many ``http.request`` messages.
+    Returns ``(status, headers, body, body_messages)``.
+    """
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "query_string": query_string,
+        "headers": list(headers),
+    }
+    size = max(1, -(-len(body) // chunks))
+    parts = [body[i:i + size] for i in range(0, len(body), size)] or [b""]
+    messages = [
+        {"type": "http.request", "body": part, "more_body": i < len(parts) - 1}
+        for i, part in enumerate(parts)
+    ]
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    received = {"status": None, "headers": None, "body": b"", "body_messages": 0}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            received["status"] = message["status"]
+            received["headers"] = message.get("headers", [])
+        elif message["type"] == "http.response.body":
+            received["body"] += message.get("body", b"")
+            received["body_messages"] += 1
+
+    await middleware(scope, receive, send)
+    return received["status"], received["headers"], received["body"], received["body_messages"]
+
+
+def _recording_app(status=200, body_parts=(b"{}",), content_type=b"application/json"):
+    """An inner app that reads the whole request, records it, and replies with ``body_parts``."""
+    seen = {}
+
+    async def app(scope, receive, send):
+        request_body = b""
+        while True:
+            message = await receive()
+            request_body += message.get("body", b"")
+            if not message.get("more_body", False):
+                break
+        seen["body"] = request_body
+        seen["query_string"] = scope.get("query_string", b"")
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [(b"content-type", content_type), (b"x-test", b"1")],
+        })
+        for i, part in enumerate(body_parts):
+            await send({
+                "type": "http.response.body",
+                "body": part,
+                "more_body": i < len(body_parts) - 1,
+            })
+
+    return app, seen
+
+
+def _app_log_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "synapse_mcp.app"]
+
+
+class TestTokenPassThrough:
+    """The /token logging must not change what the client or FastMCP sees."""
+
+    async def test_success_response_passes_through_and_logs_nothing(self, caplog):
+        success = b'{"access_token":"tok-secret-0123456789","token_type":"Bearer"}'
+        inner, _ = _recording_app(200, (success,))
+        middleware = _OAuthFixupMiddleware(inner)
+
+        with caplog.at_level(logging.DEBUG, logger="synapse_mcp.app"):
+            status, headers, body, _ = await _call(middleware, "POST", "/token", TOKEN_FORM)
+
+        assert status == 200
+        assert (b"x-test", b"1") in headers
+        assert body == success
+        assert _app_log_lines(caplog) == []
+
+    async def test_rejected_response_passes_through_unchanged(self):
+        inner, _ = _recording_app(
+            401, (b"not ", b"json"), content_type=b"text/plain")
+        middleware = _OAuthFixupMiddleware(inner)
+
+        status, headers, body, body_messages = await _call(
+            middleware, "POST", "/token", TOKEN_FORM)
+
+        assert status == 401
+        assert (b"content-type", b"text/plain") in headers
+        assert body == b"not json"
+        assert body_messages == 2
+
+    async def test_request_body_reaches_the_app_byte_for_byte(self):
+        inner, seen = _recording_app(200)
+        middleware = _OAuthFixupMiddleware(inner)
+
+        await _call(middleware, "POST", "/token", TOKEN_FORM, chunks=3)
+
+        assert seen["body"] == TOKEN_FORM
+
+
+class TestExistingFixupsStillApply:
+    """Guards for the /register and /authorize fixes in the same middleware."""
+
+    async def test_register_adds_refresh_token_grant(self):
+        inner, seen = _recording_app(201, (b'{"client_id":"new-client"}',))
+        middleware = _OAuthFixupMiddleware(inner)
+        registration = {
+            "redirect_uris": ["https://client.example.com/callback"],
+            "grant_types": ["authorization_code"],
+        }
+
+        await _call(middleware, "POST", "/register", json.dumps(registration).encode())
+
+        assert json.loads(seen["body"])["grant_types"] == [
+            "authorization_code", "refresh_token"]
+
+    async def test_authorize_strips_unsupported_scopes(self):
+        inner, seen = _recording_app(302, (b"",))
+        middleware = _OAuthFixupMiddleware(inner)
+
+        await _call(middleware, "GET", "/authorize",
+                    query_string=b"client_id=c&scope=openid+view+offline_access")
+
+        assert b"offline_access" not in seen["query_string"]
+        assert b"scope=openid+view" in seen["query_string"]
