@@ -267,14 +267,18 @@ class _OAuthFixupMiddleware:
         request_copy = bytearray()
         error_copy = bytearray()
         status = None
+        request_size = 0
 
         def keep(copy: bytearray, chunk: bytes) -> None:
             copy.extend(chunk[:max(0, self._MAX_KEPT_BODY - len(copy))])
 
         async def copying_receive():
+            nonlocal request_size
             message = await receive()
             if message["type"] == "http.request":
-                keep(request_copy, message.get("body", b""))
+                chunk = message.get("body", b"")
+                request_size += len(chunk)
+                keep(request_copy, chunk)
             return message
 
         async def capture_send(message):
@@ -292,30 +296,39 @@ class _OAuthFixupMiddleware:
             return
         try:
             logger.warning(self._token_rejection_summary(
-                status, bytes(request_copy), scope.get("headers", []), bytes(error_copy)))
+                status, bytes(request_copy), scope.get("headers", []), bytes(error_copy),
+                request_truncated=request_size > len(request_copy)))
         except Exception:  # logging must never affect the response
             logger.warning("OAuth /token rejected (HTTP %s); request could not be summarised", status)
 
     @classmethod
-    def _token_rejection_summary(cls, status, raw, headers, response_body) -> str:
-        """Build the one-line, credential-free log message for a rejected /token."""
+    def _token_rejection_summary(cls, status, raw, headers, response_body,
+                                 request_truncated=False) -> str:
+        """Build the one-line, credential-free log message for a rejected /token.
+
+        When only part of the request was kept, some submitted secrets may be
+        unknown, so the free-text ``error_description`` is left out.
+        """
         pairs = parse_qsl(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
         form = dict(pairs)
         # Every value of a secret field, not only the last one the form keeps.
         secrets = [value for name, value in pairs if name in cls._TOKEN_SECRET_FIELDS]
+        # Each segment of a JWT assertion too, so a claim that repeats one is caught.
+        for assertion in (value for name, value in pairs if name == "client_assertion"):
+            secrets.extend(assertion.split("."))
 
         client_id = form.get("client_id")
         authorization = next(
             (value.decode("latin-1") for name, value in headers if name.lower() == b"authorization"),
             "",
         )
-        if authorization.startswith("Basic "):
+        if authorization[:6].lower() == "basic ":
             try:
                 user, _, password = b64decode(authorization[6:], validate=True).decode().partition(":")
             except (binascii.Error, UnicodeDecodeError):
                 pass
             else:
-                secrets.append(password)
+                secrets.extend((password, unquote(password)))
                 if not client_id and user:
                     client_id = f"{unquote(user)} (from Basic)"
 
@@ -326,8 +339,11 @@ class _OAuthFixupMiddleware:
             data = json.loads(response_body)
             if not isinstance(data, dict):
                 raise ValueError
-            reason = (f"error={clip(data.get('error'))} "
-                      f'error_description="{clip(data.get("error_description"))}"')
+            reason = f"error={clip(data.get('error'))}"
+            if request_truncated:
+                reason += " request=truncated"
+            else:
+                reason += f' error_description="{clip(data.get("error_description"))}"'
         except ValueError:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
             reason = "body=unparseable"
 

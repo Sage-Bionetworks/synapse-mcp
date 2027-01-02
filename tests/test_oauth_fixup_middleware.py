@@ -291,7 +291,9 @@ def _recording_app(status=200, body_parts=(b"{}",), content_type=b"application/j
         await send({
             "type": "http.response.start",
             "status": status,
-            "headers": [(b"content-type", content_type), (b"x-test", b"1")],
+            "headers": [(b"content-type", content_type), (b"x-test", b"1"),
+                        (b"www-authenticate", b'Bearer error="invalid_token"'),
+                        (b"cache-control", b"no-store")],
         })
         for i, part in enumerate(body_parts):
             await send({
@@ -324,7 +326,9 @@ class TestTokenPassThrough:
             status, headers, body, _ = await _call(middleware, "POST", "/token", TOKEN_FORM)
 
         assert status == 200
-        assert (b"x-test", b"1") in headers
+        assert headers == [(b"content-type", b"application/json"), (b"x-test", b"1"),
+                           (b"www-authenticate", b'Bearer error="invalid_token"'),
+                           (b"cache-control", b"no-store")]
         assert body == success
         assert _app_log_lines(caplog) == []
 
@@ -337,7 +341,9 @@ class TestTokenPassThrough:
             middleware, "POST", "/token", TOKEN_FORM)
 
         assert status == 401
-        assert (b"content-type", b"text/plain") in headers
+        assert headers == [(b"content-type", b"text/plain"), (b"x-test", b"1"),
+                           (b"www-authenticate", b'Bearer error="invalid_token"'),
+                           (b"cache-control", b"no-store")]
         assert body == b"not json"
         assert body_messages == 2
 
@@ -577,6 +583,40 @@ class TestTokenRejectionLog:
         line = await _rejected(caplog, TOKEN_FORM, body_parts=(body[:15], body[15:]))
 
         assert 'error=invalid_client error_description="Missing client_id"' in line
+
+    async def test_lowercase_basic_scheme_and_encoded_password(self, caplog):
+        credentials = base64.b64encode(b"basic-client:pass%3Aword-xyz").decode()
+        echoed = (json.dumps({"error": "invalid_client",
+                              "error_description": "bad secret pass:word-xyz"}).encode(),)
+
+        line = await _rejected(
+            caplog, b"grant_type=authorization_code",
+            headers=[(b"authorization", f"basic {credentials}".encode())], body_parts=echoed)
+
+        assert "client_id=basic-client (from Basic)" in line
+        assert "pass:word-xyz" not in line
+        assert "pass%3Aword-xyz" not in line
+
+    async def test_assertion_segments_are_redacted_wherever_they_appear(self, caplog):
+        signature = "SIGNATURE-SEGMENT-0123456789"
+        header = _b64url({"alg": "RS256", "kid": signature})
+        claims = _b64url({"iss": CIMD_CLIENT_ID, "sub": CIMD_CLIENT_ID})
+        form = urlencode({"grant_type": "authorization_code",
+                          "client_assertion_type": JWT_BEARER,
+                          "client_assertion": f"{header}.{claims}.{signature}"}).encode()
+
+        line = await _rejected(caplog, form)
+
+        assert signature not in line
+
+    async def test_truncated_request_copy_drops_the_free_text_reason(self, caplog):
+        form = b"grant_type=authorization_code&padding=" + b"p" * (70 * 1024) + b"&client_id=late"
+
+        line = await _rejected(caplog, form)
+
+        assert "error=invalid_client" in line
+        assert "error_description" not in line
+        assert "request=truncated" in line
 
 
 async def test_request_messages_reach_the_app_as_sent_including_a_disconnect():
