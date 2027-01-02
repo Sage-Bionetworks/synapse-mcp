@@ -4,8 +4,44 @@ import json
 from typing import Any, Dict, List, Optional
 
 from fastmcp import Context
+from synapseclient.models.mixins.form import StateEnum
 
 from .tool_service import error_boundary, serialize_model, synapse_client
+
+
+def _resolve_states(
+    filter_by_state: Optional[List[str]], as_reviewer: bool
+) -> List[str]:
+    """Return the ``filterByState`` values to send to the REST API.
+
+    The API accepts only uppercase values and needs at least one, so an
+    omitted or empty filter becomes every state allowed for the mode.
+
+    Raises:
+        ValueError: If a state is unknown or not allowed for the mode.
+    """
+    allowed = [
+        state.value
+        for state in StateEnum
+        if not (as_reviewer and state is StateEnum.WAITING_FOR_SUBMISSION)
+    ]
+    if not filter_by_state:
+        return allowed
+
+    valid = ", ".join(value.lower() for value in allowed)
+    resolved: List[str] = []
+    for state in filter_by_state:
+        value = state.upper()
+        if value not in allowed:
+            if value == StateEnum.WAITING_FOR_SUBMISSION.value:
+                problem = (
+                    f"State '{state}' is not allowed when as_reviewer=True"
+                )
+            else:
+                problem = f"Unknown state '{state}'"
+            raise ValueError(f"{problem}. Valid values: {valid}")
+        resolved.append(value)
+    return resolved
 
 
 class FormService:
@@ -33,7 +69,8 @@ class FormService:
             ctx: The FastMCP request context.
             group_id: FormGroup ID string.
             filter_by_state: Optional list of submission states to
-                filter by. Valid values:
+                filter by, in either case. Omitted or empty means
+                every state allowed for the mode. Valid values:
                 ``waiting_for_submission``,
                 ``submitted_waiting_for_review``, ``accepted``,
                 ``rejected``. ``waiting_for_submission`` is not allowed
@@ -44,7 +81,8 @@ class FormService:
                 ``READ_PRIVATE_SUBMISSION``. If False (default), lists
                 only the caller's own submissions.
             next_page_token: Token from the previous page; ``None`` to
-                start from the first page.
+                start from the first page. Keep ``filter_by_state`` and
+                ``as_reviewer`` the same across pages.
 
         Returns:
             Dict with ``results`` (list of FormData dicts),
@@ -58,7 +96,7 @@ class FormService:
         )
         body: Dict[str, Any] = {
             "groupId": group_id,
-            "filterByState": filter_by_state or [],
+            "filterByState": _resolve_states(filter_by_state, as_reviewer),
         }
         if next_page_token is not None:
             body["nextPageToken"] = next_page_token
