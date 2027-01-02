@@ -61,6 +61,10 @@ _BUTTON_GROUP_MARKER = '<div class="button-group">'
 _DENY_BUTTON_MARKER = 'value="deny"'
 _MARKERS = (_CONSENT_FORM_MARKER, _BUTTON_GROUP_MARKER, _DENY_BUTTON_MARKER)
 
+# Access-token claim naming the MCP client that signed in:
+# ``{"client_id": str, "redirect_uris": [str, ...]}``.
+MCP_CLIENT_CLAIM = "mcp_client"
+
 
 class SessionAwareOAuthProxy(OAuthProxy):
     """Synapse OAuth proxy.
@@ -100,6 +104,45 @@ class SessionAwareOAuthProxy(OAuthProxy):
         url = self._get_resource_url(path)
         self._extra_resources[str(url).rstrip("/")] = list(scopes)
         return url
+
+    async def load_access_token(self, token: str):  # type: ignore[override]
+        """Verify a token, and record which MCP client it was issued to.
+
+        FastMCP hands tool checks the upstream Synapse token, whose
+        ``client_id`` is this server's own Synapse OAuth client. The MCP client
+        (ChatGPT, Claude, ...) is only named in our own token, so copy it into
+        the claims under ``MCP_CLIENT_CLAIM`` for checks such as
+        ``chatgpt_tools_middleware``.
+        """
+        access = await super().load_access_token(token)
+        if access is None:
+            return None
+        try:
+            client_id = self.jwt_issuer.verify_token(token).get("client_id")
+        except Exception:  # super() already verified it; stay permissive here
+            client_id = None
+        if not client_id:
+            return access
+
+        redirect_uris: list[str] = []
+        # A CIMD client ID is the URL of its metadata document and names the
+        # client by itself, so only registered (DCR) clients need a lookup.
+        if not urlparse(client_id).scheme:
+            try:
+                client = await self.get_client(client_id)
+            except Exception:  # a store outage shouldn't turn a valid token into a 500
+                logger.warning(
+                    "Client lookup failed for %s; recording it without redirect URIs",
+                    client_id, exc_info=True)
+                client = None
+            if client is not None:
+                redirect_uris = [str(uri) for uri in client.redirect_uris or []]
+
+        claims = {
+            **(access.claims or {}),
+            MCP_CLIENT_CLAIM: {"client_id": client_id, "redirect_uris": redirect_uris},
+        }
+        return access.model_copy(update={"claims": claims})
 
     async def authorize(self, client, params) -> str:
         """Treat an accepted second address as the main one (RFC 8707).

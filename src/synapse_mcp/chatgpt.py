@@ -7,14 +7,25 @@ the list to five read-only tools, whatever ``/mcp`` offers.
 This is one application with two addresses. ``/chatgpt`` serves the same tool
 objects as ``/mcp``, in the same process, behind the same sign-in. It has its
 own server object holding only the tools in ``CHATGPT_TOOLS``, so any other
-tool is unknown there rather than hidden. ``/mcp`` is unchanged.
+tool is unknown there rather than hidden.
+
+ChatGPT gets the same five tools at ``/mcp``. ``chatgpt_tools_middleware``
+recognises a ChatGPT sign-in from its token and lists ``CHATGPT_TOOLS`` in
+place of the discovery view (``search_tools``, ``call_read_tool``,
+``call_write_tool``), which every other client keeps.
 """
 
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 import re
+from urllib.parse import urlparse
 
 from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken, AuthContext
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
+from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.middleware import MiddlewareContext
+from fastmcp.server.middleware.authorization import AuthMiddleware
 from fastmcp.tools.base import Tool
 from mcp.server.auth.routes import (
     build_resource_metadata_url,
@@ -23,6 +34,7 @@ from mcp.server.auth.routes import (
 from starlette.routing import Route
 
 from .auth_middleware import OAuthTokenMiddleware, PATAuthMiddleware
+from .oauth.proxy import MCP_CLIENT_CLAIM
 
 CHATGPT_PATH = "/chatgpt"
 
@@ -90,6 +102,70 @@ async def chatgpt_tools(source: FastMCP) -> list[Tool]:
     ]
 
 
+# ChatGPT's OAuth redirect URIs and CIMD client IDs are all on this host
+# (https://developers.openai.com/apps-sdk/build/auth).
+CHATGPT_HOST = "chatgpt.com"
+
+
+def is_chatgpt_client(client_id: str, redirect_uris: list[str]) -> bool:
+    """Whether an MCP client is ChatGPT, by its CIMD client ID or redirect URIs.
+
+    A sign-in code can only be delivered to a registered redirect URI, so a
+    token for a client with a ChatGPT redirect came through ChatGPT. Another
+    client copying that URI only limits itself to fewer tools.
+    """
+    for url in (client_id, *redirect_uris):
+        parsed = urlparse(url)
+        if parsed.scheme == "https" and parsed.hostname == CHATGPT_HOST:
+            return True
+    return False
+
+
+def _signed_in_through_chatgpt(token: AccessToken | None) -> bool:
+    """Whether ``token`` names ChatGPT in its ``MCP_CLIENT_CLAIM`` claim."""
+    claims = token.claims if token is not None else None
+    client = (claims or {}).get(MCP_CLIENT_CLAIM)
+    return bool(client) and is_chatgpt_client(
+        client.get("client_id", ""), client.get("redirect_uris", [])
+    )
+
+
+def _allowed_for_chatgpt(ctx: AuthContext) -> bool:
+    """Allow everything, except that ChatGPT may only use ``CHATGPT_TOOLS``."""
+    if not _signed_in_through_chatgpt(ctx.token):
+        return True
+    return isinstance(ctx.component, Tool) and ctx.component.name in CHATGPT_TOOLS
+
+
+class ChatGPTToolsMiddleware(AuthMiddleware):
+    """Show a ChatGPT sign-in exactly ``CHATGPT_TOOLS``, wherever it connects.
+
+    At ``/mcp`` the discovery transform lists ``search_tools`` and the
+    ``call_*_tool`` proxies in place of most tools. OpenAI reviews named
+    tools, so a ChatGPT sign-in gets ``chatgpt_tools()`` instead: the same
+    five definitions ``/chatgpt`` lists. Anything else, including the proxies,
+    resources and prompts, is dropped from the lists and refused when called.
+
+    The MCP client comes from the ``MCP_CLIENT_CLAIM`` claim that
+    ``SessionAwareOAuthProxy.load_access_token`` adds. A token without it
+    (PAT mode, STDIO) is left alone, as is every other client.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(auth=_allowed_for_chatgpt)
+
+    async def on_list_tools(self, context: MiddlewareContext, call_next) -> Sequence[Tool]:
+        tools = await super().on_list_tools(context, call_next)
+        if not _signed_in_through_chatgpt(get_access_token()):
+            return tools
+        return await chatgpt_tools(context.fastmcp_context.fastmcp)
+
+
+def chatgpt_tools_middleware() -> ChatGPTToolsMiddleware:
+    """The middleware that limits ChatGPT sign-ins. OAuth mode only."""
+    return ChatGPTToolsMiddleware()
+
+
 class SynapseFastMCP(FastMCP):
     """FastMCP server whose streamable HTTP app also answers at ``/chatgpt``."""
 
@@ -154,9 +230,13 @@ class SynapseFastMCP(FastMCP):
 
 
 __all__ = [
+    "CHATGPT_HOST",
     "CHATGPT_PATH",
     "CHATGPT_SCOPES",
     "CHATGPT_TOOLS",
+    "ChatGPTToolsMiddleware",
     "SynapseFastMCP",
     "chatgpt_tools",
+    "chatgpt_tools_middleware",
+    "is_chatgpt_client",
 ]

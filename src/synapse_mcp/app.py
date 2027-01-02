@@ -13,7 +13,7 @@ from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from .chatgpt import CHATGPT_PATH, SynapseFastMCP
+from .chatgpt import CHATGPT_PATH, SynapseFastMCP, chatgpt_tools_middleware
 from .oauth import create_oauth_proxy
 from .auth_middleware import OAuthTokenMiddleware, PATAuthMiddleware
 
@@ -333,6 +333,9 @@ if auth and has_oauth:
     # Production mode: OAuth authentication
     mcp = SynapseFastMCP("Synapse MCP Server", instructions=_INSTRUCTIONS, auth=auth, **_BRANDING)
     mcp.add_middleware(OAuthTokenMiddleware())
+    # A ChatGPT sign-in lists only CHATGPT_TOOLS here too, without the
+    # search_tools / call_*_tool proxies.
+    mcp.add_middleware(chatgpt_tools_middleware())
 
     logger.info("Server configured for OAuth authentication (production mode)")
     print("🔐 OAuth authentication configured (production mode)")
