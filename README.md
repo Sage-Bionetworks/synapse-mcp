@@ -166,7 +166,7 @@ Go to **Settings > Connectors > Add custom connector** and enter the URL `https:
 
 #### ChatGPT
 
-`https://mcp.synapse.org/chatgpt` is a read-only address for the ChatGPT plugin. It lists five tools: `search_synapse`, `get_entity`, `get_entity_annotations`, `get_entity_children` and `get_entity_provenance`. It runs in the same application and uses the same sign-in as `/mcp`.
+`https://mcp.synapse.org/chatgpt` is a read-only address for the ChatGPT plugin. It lists five tools: `search_synapse`, `get_entity`, `get_entity_annotations`, `get_entity_children` and `get_entity_provenance`. It runs in the same application and uses the same sign-in as `/mcp`. If you connect ChatGPT to `/mcp` instead, it lists the same five tools, not `search_tools`, `call_read_tool` or `call_write_tool`.
 
 #### Claude Code (CLI)
 
