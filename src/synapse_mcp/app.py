@@ -1,12 +1,13 @@
 """Core MCP application setup."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode, urlsafe_b64decode
+import binascii
 from datetime import datetime, timezone
 from importlib.resources import files
 import json
 import logging
 import os
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 from mcp.types import Icon
 from starlette.middleware import Middleware as ASGIMiddleware
@@ -73,6 +74,13 @@ class _OAuthFixupMiddleware:
         # registered with, so we strip them from the query string.
         if scope["method"] == "GET" and scope["path"] == "/authorize":
             self._strip_query_scopes(scope)
+
+        # --- Fix 4: log why POST /token was rejected ----------------------
+        # FastMCP and the MCP SDK reject a token request's client
+        # authentication (e.g. "Missing client_id") without logging it.
+        if scope["method"] == "POST" and scope["path"] == "/token":
+            await self._handle_token(scope, receive, send)
+            return
 
         await self.app(scope, receive, send)
 
@@ -222,6 +230,141 @@ class _OAuthFixupMiddleware:
             except (json.JSONDecodeError, TypeError):
                 logger.info("OAuth /register response: HTTP %s",
                             response_status)
+
+    # Form fields whose values are credentials. They are never logged, and
+    # any of their values that shows up in the log line is redacted.
+    _TOKEN_SECRET_FIELDS = (
+        "client_secret", "code", "code_verifier", "refresh_token", "client_assertion",
+    )
+    # Shorter values aren't redacted, so a one-letter code can't blank out the line.
+    _MIN_REDACT_LENGTH = 8
+    _MAX_LOGGED_VALUE = 200
+
+    async def _handle_token(self, scope, receive, send):
+        """Log why ``POST /token`` was rejected, passing everything through unchanged.
+
+        The request body is read, then replayed to the app byte-for-byte. Only
+        a response with status >= 400 has its body kept, because a successful
+        response carries tokens.
+        """
+        body_parts: list[bytes] = []
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                break
+            body_parts.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        raw = b"".join(body_parts)
+
+        body_sent = False
+
+        async def replay_receive():
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": raw, "more_body": False}
+            return await receive()
+
+        status = None
+        error_body_parts: list[bytes] = []
+
+        async def capture_send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message.get("status")
+            elif (message["type"] == "http.response.body"
+                  and status is not None and status >= 400):
+                error_body_parts.append(message.get("body", b""))
+            await send(message)
+
+        await self.app(scope, replay_receive, capture_send)
+
+        if status is None or status < 400:
+            return
+        try:
+            logger.warning(self._token_rejection_summary(
+                status, raw, scope.get("headers", []), b"".join(error_body_parts)))
+        except Exception:  # logging must never affect the response
+            logger.warning("OAuth /token rejected (HTTP %s); request could not be summarised", status)
+
+    @classmethod
+    def _token_rejection_summary(cls, status, raw, headers, response_body) -> str:
+        """Build the one-line, credential-free log message for a rejected /token."""
+        form = dict(parse_qsl(raw.decode("utf-8", errors="replace"), keep_blank_values=True))
+        secrets = [form.get(name) for name in cls._TOKEN_SECRET_FIELDS]
+
+        client_id = form.get("client_id")
+        authorization = next(
+            (value.decode("latin-1") for name, value in headers if name.lower() == b"authorization"),
+            "",
+        )
+        if not client_id and authorization.startswith("Basic "):
+            try:
+                user, _, password = b64decode(authorization[6:], validate=True).decode().partition(":")
+                secrets.append(password)
+                if user:
+                    client_id = f"{unquote(user)} (from Basic)"
+            except (binascii.Error, UnicodeDecodeError):
+                pass
+
+        try:
+            data = json.loads(response_body)
+            if not isinstance(data, dict):
+                raise ValueError
+            reason = (f"error={cls._clip(data.get('error'))} "
+                      f'error_description="{cls._clip(data.get("error_description"))}"')
+        except ValueError:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            reason = "body=unparseable"
+
+        parts = [
+            f"OAuth /token rejected (HTTP {status}): {reason}",
+            f"client_id={cls._clip(client_id) if client_id else '(none)'}",
+            f"grant_type={cls._clip(form.get('grant_type'))}",
+            f"client_assertion_type={cls._clip(form.get('client_assertion_type'))}",
+            f"client_assertion={'yes' if form.get('client_assertion') else 'no'}",
+            f"authorization_header={'yes' if authorization else 'no'}",
+        ]
+        if form.get("client_assertion"):
+            parts.append(cls._assertion_summary(form["client_assertion"]))
+
+        line = " ".join(parts)
+        for secret in secrets:
+            if secret and len(secret) >= cls._MIN_REDACT_LENGTH:
+                line = line.replace(secret, "<redacted>")
+        return line
+
+    @classmethod
+    def _assertion_summary(cls, assertion: str) -> str:
+        """Readable header fields and claims of a JWT, without checking its signature.
+
+        Only the fields that explain a rejection are kept; the token itself and
+        its signature are never part of the output.
+        """
+        try:
+            header_segment, payload_segment = assertion.split(".")[:2]
+            header, claims = (
+                json.loads(urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+                for segment in (header_segment, payload_segment)
+            )
+            if not isinstance(header, dict) or not isinstance(claims, dict):
+                raise ValueError
+        except (ValueError, binascii.Error):
+            return "assertion=unreadable"
+
+        fields = [f"{key}={cls._clip(header.get(key))}" for key in ("alg", "kid")]
+        fields += [f"{key}={cls._clip(claims.get(key))}" for key in ("iss", "sub", "aud")]
+        exp, iat = claims.get("exp"), claims.get("iat")
+        if isinstance(exp, (int, float)) and isinstance(iat, (int, float)):
+            fields.append(f"lifetime={int(exp - iat)}s")
+        return "assertion: " + " ".join(fields)
+
+    @classmethod
+    def _clip(cls, value) -> str:
+        """A log-safe rendering of a client-supplied value: one line, bounded length."""
+        text = "-" if value is None else str(value)
+        text = text.replace("\r", "\\r").replace("\n", "\\n")
+        return text[:cls._MAX_LOGGED_VALUE]
 
     async def _handle_metadata(self, scope, receive, send):
         """Patch authorization-server metadata for client compatibility."""

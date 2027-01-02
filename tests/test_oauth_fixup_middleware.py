@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -435,3 +436,79 @@ async def test_private_key_jwt_without_client_id_logs_the_reason(monkeypatch, ca
     assert 'error_description="Missing client_id"' in message
     assert "client_id=(none)" in message
     assert "client_assertion=yes" in message
+
+
+class TestTokenRejectionLog:
+    """What the /token rejection log line contains, and what it never contains."""
+
+    async def _rejected(self, caplog, form: bytes, headers=(), body_parts=None):
+        body_parts = body_parts or (json.dumps({
+            "error": "invalid_client",
+            "error_description": "Invalid client assertion: Invalid JWT assertion",
+        }).encode(),)
+        inner, _ = _recording_app(401, body_parts)
+        with caplog.at_level(logging.INFO, logger="synapse_mcp.app"):
+            await _call(_OAuthFixupMiddleware(inner), "POST", "/token", form, headers)
+        lines = [line for line in _app_log_lines(caplog) if "/token rejected" in line]
+        assert len(lines) == 1
+        return lines[0]
+
+    async def test_logs_assertion_claims_and_no_credentials(self, caplog):
+        assertion = _fake_assertion(aud="https://mcp.example.org/")
+        code = "auth-code-0123456789"
+        form = urlencode({
+            "grant_type": "authorization_code",
+            "client_id": CIMD_CLIENT_ID,
+            "client_secret": "client-secret-value-xyz",
+            "code": code,
+            "code_verifier": "verifier-" + "v" * 40,
+            "refresh_token": "refresh-token-value-xyz",
+            "client_assertion_type": JWT_BEARER,
+            "client_assertion": assertion,
+        }).encode()
+        # A response that echoes a submitted value must not leak it into the log.
+        echoed = (json.dumps({"error": "invalid_grant",
+                              "error_description": f"code {code} not found"}).encode(),)
+
+        line = await self._rejected(caplog, form, body_parts=echoed)
+
+        assert "error=invalid_grant" in line
+        assert f"client_id={CIMD_CLIENT_ID}" in line
+        assert "client_assertion=yes" in line
+        assert "alg=RS256 kid=k1" in line
+        assert f"iss={CIMD_CLIENT_ID}" in line
+        assert "aud=https://mcp.example.org/" in line
+        assert "lifetime=300s" in line
+        for leaked in (code, "client-secret-value-xyz", "verifier-", "refresh-token-value-xyz",
+                       assertion, "SIGNATURE-MARKER", *assertion.split(".")[:2]):
+            assert leaked not in line
+        assert "<redacted>" in line
+
+    async def test_basic_only_request_logs_the_username_not_the_password(self, caplog):
+        credentials = base64.b64encode(b"basic-client:basic-password-xyz").decode()
+        form = b"grant_type=authorization_code&code=auth-code-0123456789"
+
+        line = await self._rejected(
+            caplog, form, headers=[(b"authorization", f"Basic {credentials}".encode())])
+
+        assert "client_id=basic-client (from Basic)" in line
+        assert "authorization_header=yes" in line
+        assert "basic-password-xyz" not in line
+        assert credentials not in line
+
+    async def test_non_json_body_is_not_logged(self, caplog):
+        line = await self._rejected(
+            caplog, TOKEN_FORM, body_parts=(b"<html>raw upstream page</html>",))
+
+        assert "body=unparseable" in line
+        assert "raw upstream page" not in line
+
+    async def test_malformed_assertion_is_reported_unreadable(self, caplog):
+        form = urlencode({"grant_type": "authorization_code",
+                          "client_assertion_type": JWT_BEARER,
+                          "client_assertion": "not-a-jwt-at-all"}).encode()
+
+        line = await self._rejected(caplog, form)
+
+        assert "assertion=unreadable" in line
+        assert "not-a-jwt-at-all" not in line
