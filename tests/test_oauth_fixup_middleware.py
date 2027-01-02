@@ -534,3 +534,76 @@ class TestTokenRejectionLog:
 
         assert "refresh-token-" not in line
         assert "<redacted>" in line
+
+    async def test_reason_survives_a_non_finite_assertion_lifetime(self, caplog):
+        header = _b64url({"alg": "RS256", "kid": "k1"})
+        claims = base64.urlsafe_b64encode(b'{"iss":"c","exp":1e309,"iat":1}').rstrip(b"=").decode()
+        form = urlencode({"grant_type": "authorization_code",
+                          "client_assertion_type": JWT_BEARER,
+                          "client_assertion": f"{header}.{claims}.sig"}).encode()
+        missing = (json.dumps({"error": "invalid_client",
+                               "error_description": "Missing client_id"}).encode(),)
+
+        line = await _rejected(caplog, form, body_parts=missing)
+
+        assert 'error_description="Missing client_id"' in line
+        assert "lifetime=" not in line
+
+    async def test_basic_password_is_redacted_when_the_form_has_a_client_id(self, caplog):
+        credentials = base64.b64encode(b"client-abc:basic-password-xyz").decode()
+        echoed = (json.dumps({"error": "invalid_client",
+                              "error_description": "bad secret basic-password-xyz"}).encode(),)
+
+        line = await _rejected(
+            caplog, TOKEN_FORM, headers=[(b"authorization", f"Basic {credentials}".encode())],
+            body_parts=echoed)
+
+        assert "client_id=client-abc" in line
+        assert "basic-password-xyz" not in line
+
+    async def test_every_value_of_a_repeated_secret_field_is_redacted(self, caplog):
+        form = b"grant_type=authorization_code&code=first-code-0123456789&code=second-code-0123456789"
+        echoed = (json.dumps({"error": "invalid_grant",
+                              "error_description": "first-code-0123456789 is unknown"}).encode(),)
+
+        line = await _rejected(caplog, form, body_parts=echoed)
+
+        assert "first-code-0123456789" not in line
+
+    async def test_reason_split_across_response_messages_is_logged_whole(self, caplog):
+        body = json.dumps({"error": "invalid_client",
+                           "error_description": "Missing client_id"}).encode()
+
+        line = await _rejected(caplog, TOKEN_FORM, body_parts=(body[:15], body[15:]))
+
+        assert 'error=invalid_client error_description="Missing client_id"' in line
+
+
+async def test_request_messages_reach_the_app_as_sent_including_a_disconnect():
+    """/token request messages are forwarded one by one, not buffered, so a client
+    that disconnects mid-body is seen as disconnected rather than as a short body."""
+    outer = [
+        {"type": "http.request", "body": b"grant_type=authorization_code&co", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    seen = []
+
+    async def inner(scope, receive, send):
+        while True:
+            message = await receive()
+            seen.append(message["type"])
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 400, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def receive():
+        return outer.pop(0)
+
+    async def send(message):
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/token", "query_string": b"", "headers": []}
+    await _OAuthFixupMiddleware(inner)(scope, receive, send)
+
+    assert seen == ["http.request", "http.disconnect"]

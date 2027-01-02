@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from importlib.resources import files
 import json
 import logging
+import math
 import os
 from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -252,27 +253,29 @@ class _OAuthFixupMiddleware:
     # Shorter values aren't redacted, so a one-letter code can't blank out the line.
     _MIN_REDACT_LENGTH = 8
     _MAX_LOGGED_VALUE = 200
+    # How much of the request and of an error response is kept for the log line.
+    _MAX_KEPT_BODY = 64 * 1024
 
     async def _handle_token(self, scope, receive, send):
         """Log why ``POST /token`` was rejected, passing everything through unchanged.
 
-        The request body is read, then replayed to the app byte-for-byte. Only
-        a response with status >= 400 has its body kept, because a successful
-        response carries tokens.
+        Every ASGI message goes to the app and the client as it arrives; the
+        middleware only keeps a bounded copy of the request body and, for a
+        response with status >= 400, of the response body. A successful
+        response carries tokens, so its body is never kept.
         """
-        raw = await self._read_body(receive)
-
-        body_sent = False
-
-        async def replay_receive():
-            nonlocal body_sent
-            if not body_sent:
-                body_sent = True
-                return {"type": "http.request", "body": raw, "more_body": False}
-            return await receive()
-
+        request_copy = bytearray()
+        error_copy = bytearray()
         status = None
-        error_body_parts: list[bytes] = []
+
+        def keep(copy: bytearray, chunk: bytes) -> None:
+            copy.extend(chunk[:max(0, self._MAX_KEPT_BODY - len(copy))])
+
+        async def copying_receive():
+            message = await receive()
+            if message["type"] == "http.request":
+                keep(request_copy, message.get("body", b""))
+            return message
 
         async def capture_send(message):
             nonlocal status
@@ -280,38 +283,41 @@ class _OAuthFixupMiddleware:
                 status = message.get("status")
             elif (message["type"] == "http.response.body"
                   and status is not None and status >= 400):
-                error_body_parts.append(message.get("body", b""))
+                keep(error_copy, message.get("body", b""))
             await send(message)
 
-        await self.app(scope, replay_receive, capture_send)
+        await self.app(scope, copying_receive, capture_send)
 
         if status is None or status < 400:
             return
         try:
             logger.warning(self._token_rejection_summary(
-                status, raw, scope.get("headers", []), b"".join(error_body_parts)))
+                status, bytes(request_copy), scope.get("headers", []), bytes(error_copy)))
         except Exception:  # logging must never affect the response
             logger.warning("OAuth /token rejected (HTTP %s); request could not be summarised", status)
 
     @classmethod
     def _token_rejection_summary(cls, status, raw, headers, response_body) -> str:
         """Build the one-line, credential-free log message for a rejected /token."""
-        form = dict(parse_qsl(raw.decode("utf-8", errors="replace"), keep_blank_values=True))
-        secrets = [form.get(name) for name in cls._TOKEN_SECRET_FIELDS]
+        pairs = parse_qsl(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
+        form = dict(pairs)
+        # Every value of a secret field, not only the last one the form keeps.
+        secrets = [value for name, value in pairs if name in cls._TOKEN_SECRET_FIELDS]
 
         client_id = form.get("client_id")
         authorization = next(
             (value.decode("latin-1") for name, value in headers if name.lower() == b"authorization"),
             "",
         )
-        if not client_id and authorization.startswith("Basic "):
+        if authorization.startswith("Basic "):
             try:
                 user, _, password = b64decode(authorization[6:], validate=True).decode().partition(":")
-                secrets.append(password)
-                if user:
-                    client_id = f"{unquote(user)} (from Basic)"
             except (binascii.Error, UnicodeDecodeError):
                 pass
+            else:
+                secrets.append(password)
+                if not client_id and user:
+                    client_id = f"{unquote(user)} (from Basic)"
 
         def clip(value) -> str:
             return cls._clip(value, secrets)
@@ -334,7 +340,10 @@ class _OAuthFixupMiddleware:
             f"authorization_header={'yes' if authorization else 'no'}",
         ]
         if form.get("client_assertion"):
-            parts.append(cls._assertion_summary(form["client_assertion"], clip))
+            try:
+                parts.append(cls._assertion_summary(form["client_assertion"], clip))
+            except Exception:  # an odd assertion must not cost the rejection reason
+                parts.append("assertion=unreadable")
         return " ".join(parts)
 
     @staticmethod
@@ -358,7 +367,8 @@ class _OAuthFixupMiddleware:
         fields = [f"{key}={clip(header.get(key))}" for key in ("alg", "kid")]
         fields += [f"{key}={clip(claims.get(key))}" for key in ("iss", "sub", "aud")]
         exp, iat = claims.get("exp"), claims.get("iat")
-        if isinstance(exp, (int, float)) and isinstance(iat, (int, float)):
+        if (isinstance(exp, (int, float)) and isinstance(iat, (int, float))
+                and math.isfinite(exp - iat)):
             fields.append(f"lifetime={int(exp - iat)}s")
         return "assertion: " + " ".join(fields)
 
