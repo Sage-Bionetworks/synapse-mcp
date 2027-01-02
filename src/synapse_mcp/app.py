@@ -22,7 +22,7 @@ logger = logging.getLogger("synapse_mcp.app")
 
 
 # ---------------------------------------------------------------------------
-# ASGI middleware – fix two MCP-library limitations:
+# ASGI middleware – work around MCP-library and FastMCP OAuth limitations:
 #
 # 1. POST /register:  The MCP library requires grant_types to contain *both*
 #    "authorization_code" and "refresh_token".  Many MCP clients (Claude Code,
@@ -33,6 +33,13 @@ logger = logging.getLogger("synapse_mcp.app")
 #    token_endpoint_auth_methods_supported: ["client_secret_post"].  Public
 #    clients (browsers, Claude.ai) need "none" to be listed.  The middleware
 #    patches the JSON response to include both methods.
+#
+# 3. GET /authorize:  Clients such as claude.ai request scopes Synapse doesn't
+#    support (e.g. offline_access).  The middleware strips them.
+#
+# 4. POST /token:  FastMCP and the MCP library reject a token request's client
+#    authentication without logging why.  The middleware logs each rejection
+#    (status >= 400) with its reason and no credentials (DPE-1927).
 # ---------------------------------------------------------------------------
 class _OAuthFixupMiddleware:
     """Raw ASGI middleware that patches MCP library OAuth behaviour."""
@@ -306,38 +313,36 @@ class _OAuthFixupMiddleware:
             except (binascii.Error, UnicodeDecodeError):
                 pass
 
+        def clip(value) -> str:
+            return cls._clip(value, secrets)
+
         try:
             data = json.loads(response_body)
             if not isinstance(data, dict):
                 raise ValueError
-            reason = (f"error={cls._clip(data.get('error'))} "
-                      f'error_description="{cls._clip(data.get("error_description"))}"')
+            reason = (f"error={clip(data.get('error'))} "
+                      f'error_description="{clip(data.get("error_description"))}"')
         except ValueError:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
             reason = "body=unparseable"
 
         parts = [
             f"OAuth /token rejected (HTTP {status}): {reason}",
-            f"client_id={cls._clip(client_id) if client_id else '(none)'}",
-            f"grant_type={cls._clip(form.get('grant_type'))}",
-            f"client_assertion_type={cls._clip(form.get('client_assertion_type'))}",
+            f"client_id={clip(client_id) if client_id else '(none)'}",
+            f"grant_type={clip(form.get('grant_type'))}",
+            f"client_assertion_type={clip(form.get('client_assertion_type'))}",
             f"client_assertion={'yes' if form.get('client_assertion') else 'no'}",
             f"authorization_header={'yes' if authorization else 'no'}",
         ]
         if form.get("client_assertion"):
-            parts.append(cls._assertion_summary(form["client_assertion"]))
+            parts.append(cls._assertion_summary(form["client_assertion"], clip))
+        return " ".join(parts)
 
-        line = " ".join(parts)
-        for secret in secrets:
-            if secret and len(secret) >= cls._MIN_REDACT_LENGTH:
-                line = line.replace(secret, "<redacted>")
-        return line
-
-    @classmethod
-    def _assertion_summary(cls, assertion: str) -> str:
+    @staticmethod
+    def _assertion_summary(assertion: str, clip) -> str:
         """Readable header fields and claims of a JWT, without checking its signature.
 
-        Only the fields that explain a rejection are kept; the token itself and
-        its signature are never part of the output.
+        Only the fields that explain a rejection are kept, each rendered with
+        ``clip``; the token itself and its signature are never part of the output.
         """
         try:
             header_segment, payload_segment = assertion.split(".")[:2]
@@ -350,17 +355,24 @@ class _OAuthFixupMiddleware:
         except (ValueError, binascii.Error):
             return "assertion=unreadable"
 
-        fields = [f"{key}={cls._clip(header.get(key))}" for key in ("alg", "kid")]
-        fields += [f"{key}={cls._clip(claims.get(key))}" for key in ("iss", "sub", "aud")]
+        fields = [f"{key}={clip(header.get(key))}" for key in ("alg", "kid")]
+        fields += [f"{key}={clip(claims.get(key))}" for key in ("iss", "sub", "aud")]
         exp, iat = claims.get("exp"), claims.get("iat")
         if isinstance(exp, (int, float)) and isinstance(iat, (int, float)):
             fields.append(f"lifetime={int(exp - iat)}s")
         return "assertion: " + " ".join(fields)
 
     @classmethod
-    def _clip(cls, value) -> str:
-        """A log-safe rendering of a client-supplied value: one line, bounded length."""
+    def _clip(cls, value, secrets=()) -> str:
+        """A log-safe rendering of a client-supplied value: one line, bounded length.
+
+        Any of ``secrets`` in the value is redacted before the value is cut, so
+        a secret that runs past the cut can't leave a prefix in the log.
+        """
         text = "-" if value is None else str(value)
+        for secret in secrets:
+            if secret and len(secret) >= cls._MIN_REDACT_LENGTH:
+                text = text.replace(secret, "<redacted>")
         text = text.replace("\r", "\\r").replace("\n", "\\n")
         return text[:cls._MAX_LOGGED_VALUE]
 

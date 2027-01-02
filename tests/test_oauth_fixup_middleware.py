@@ -519,3 +519,18 @@ class TestTokenRejectionLog:
 
         assert "assertion=unreadable" in line
         assert "not-a-jwt-at-all" not in line
+
+    async def test_echoed_secret_is_redacted_even_where_the_value_is_cut(self, caplog):
+        refresh_token = "refresh-token-" + "r" * 60
+        form = urlencode({"grant_type": "refresh_token",
+                          "client_id": "client-abc",
+                          "refresh_token": refresh_token}).encode()
+        # The token starts before the 200-character cut and runs past it.
+        description = "x" * 185 + f"{refresh_token} was rejected"
+        echoed = (json.dumps({"error": "invalid_grant",
+                              "error_description": description}).encode(),)
+
+        line = await _rejected(caplog, form, body_parts=echoed)
+
+        assert "refresh-token-" not in line
+        assert "<redacted>" in line
