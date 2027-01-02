@@ -130,16 +130,22 @@ class _OAuthFixupMiddleware:
                 safe[key] = value
         return safe
 
-    async def _handle_register(self, scope, receive, send):
-        """Ensure ``grant_types`` includes ``refresh_token``."""
+    @staticmethod
+    async def _read_body(receive) -> bytes:
+        """Read the whole HTTP request body, stopping early on a disconnect."""
         body_parts: list[bytes] = []
         while True:
-            msg = await receive()
-            body_parts.append(msg.get("body", b""))
-            if not msg.get("more_body", False):
+            message = await receive()
+            if message["type"] != "http.request":
                 break
+            body_parts.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                break
+        return b"".join(body_parts)
 
-        raw = b"".join(body_parts)
+    async def _handle_register(self, scope, receive, send):
+        """Ensure ``grant_types`` includes ``refresh_token``."""
+        raw = await self._read_body(receive)
         parsed_ok = False
         try:
             data = json.loads(raw)
@@ -247,15 +253,7 @@ class _OAuthFixupMiddleware:
         a response with status >= 400 has its body kept, because a successful
         response carries tokens.
         """
-        body_parts: list[bytes] = []
-        while True:
-            message = await receive()
-            if message["type"] != "http.request":
-                break
-            body_parts.append(message.get("body", b""))
-            if not message.get("more_body", False):
-                break
-        raw = b"".join(body_parts)
+        raw = await self._read_body(receive)
 
         body_sent = False
 

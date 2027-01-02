@@ -239,10 +239,10 @@ TOKEN_FORM = (
 )
 
 
-async def _call(middleware, method, path, body=b"", headers=(), query_string=b"", chunks=1):
+async def _call(middleware, method, path, body=b"", headers=(), query_string=b""):
     """Send one HTTP request through ``middleware`` and collect what the client gets.
 
-    ``chunks`` splits the request body across that many ``http.request`` messages.
+    ``body`` is bytes, or a list of byte chunks sent as separate ``http.request`` messages.
     Returns ``(status, headers, body, body_messages)``.
     """
     scope = {
@@ -252,8 +252,7 @@ async def _call(middleware, method, path, body=b"", headers=(), query_string=b""
         "query_string": query_string,
         "headers": list(headers),
     }
-    size = max(1, -(-len(body) // chunks))
-    parts = [body[i:i + size] for i in range(0, len(body), size)] or [b""]
+    parts = [body] if isinstance(body, bytes) else list(body)
     messages = [
         {"type": "http.request", "body": part, "more_body": i < len(parts) - 1}
         for i, part in enumerate(parts)
@@ -308,6 +307,11 @@ def _app_log_lines(caplog):
     return [r.getMessage() for r in caplog.records if r.name == "synapse_mcp.app"]
 
 
+def _rejection_records(caplog):
+    return [r for r in caplog.records
+            if r.name == "synapse_mcp.app" and "/token rejected" in r.getMessage()]
+
+
 class TestTokenPassThrough:
     """The /token logging must not change what the client or FastMCP sees."""
 
@@ -341,7 +345,7 @@ class TestTokenPassThrough:
         inner, seen = _recording_app(200)
         middleware = _OAuthFixupMiddleware(inner)
 
-        await _call(middleware, "POST", "/token", TOKEN_FORM, chunks=3)
+        await _call(middleware, "POST", "/token", [TOKEN_FORM[:20], TOKEN_FORM[20:40], TOKEN_FORM[40:]])
 
         assert seen["body"] == TOKEN_FORM
 
@@ -386,10 +390,10 @@ def _b64url(data: dict) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-def _fake_assertion(aud="https://mcp.example.org/", kid="k1"):
+def _fake_assertion():
     """An unsigned JWT-shaped client assertion; its signature segment is a marker."""
-    header = {"alg": "RS256", "kid": kid, "typ": "JWT"}
-    claims = {"iss": CIMD_CLIENT_ID, "sub": CIMD_CLIENT_ID, "aud": aud,
+    header = {"alg": "RS256", "kid": "k1", "typ": "JWT"}
+    claims = {"iss": CIMD_CLIENT_ID, "sub": CIMD_CLIENT_ID, "aud": "https://mcp.example.org/",
               "iat": 1_800_000_000, "exp": 1_800_000_300, "jti": "jti-1"}
     return f"{_b64url(header)}.{_b64url(claims)}.SIGNATURE-MARKER-xyz"
 
@@ -428,8 +432,7 @@ async def test_private_key_jwt_without_client_id_logs_the_reason(monkeypatch, ca
 
     assert response.status_code == 401
     assert response.json()["error_description"] == "Missing client_id"
-    rejected = [r for r in caplog.records
-                if r.name == "synapse_mcp.app" and "/token rejected" in r.getMessage()]
+    rejected = _rejection_records(caplog)
     assert len(rejected) == 1
     assert rejected[0].levelno == logging.WARNING
     message = rejected[0].getMessage()
@@ -438,23 +441,27 @@ async def test_private_key_jwt_without_client_id_logs_the_reason(monkeypatch, ca
     assert "client_assertion=yes" in message
 
 
+INVALID_CLIENT_BODY = (json.dumps({
+    "error": "invalid_client",
+    "error_description": "Invalid client assertion: Invalid JWT assertion",
+}).encode(),)
+
+
+async def _rejected(caplog, form: bytes, headers=(), body_parts=INVALID_CLIENT_BODY):
+    """Send ``form`` to /token through an app that rejects it; return the one log line."""
+    inner, _ = _recording_app(401, body_parts)
+    with caplog.at_level(logging.INFO, logger="synapse_mcp.app"):
+        await _call(_OAuthFixupMiddleware(inner), "POST", "/token", form, headers)
+    rejected = _rejection_records(caplog)
+    assert len(rejected) == 1
+    return rejected[0].getMessage()
+
+
 class TestTokenRejectionLog:
     """What the /token rejection log line contains, and what it never contains."""
 
-    async def _rejected(self, caplog, form: bytes, headers=(), body_parts=None):
-        body_parts = body_parts or (json.dumps({
-            "error": "invalid_client",
-            "error_description": "Invalid client assertion: Invalid JWT assertion",
-        }).encode(),)
-        inner, _ = _recording_app(401, body_parts)
-        with caplog.at_level(logging.INFO, logger="synapse_mcp.app"):
-            await _call(_OAuthFixupMiddleware(inner), "POST", "/token", form, headers)
-        lines = [line for line in _app_log_lines(caplog) if "/token rejected" in line]
-        assert len(lines) == 1
-        return lines[0]
-
     async def test_logs_assertion_claims_and_no_credentials(self, caplog):
-        assertion = _fake_assertion(aud="https://mcp.example.org/")
+        assertion = _fake_assertion()
         code = "auth-code-0123456789"
         form = urlencode({
             "grant_type": "authorization_code",
@@ -470,7 +477,7 @@ class TestTokenRejectionLog:
         echoed = (json.dumps({"error": "invalid_grant",
                               "error_description": f"code {code} not found"}).encode(),)
 
-        line = await self._rejected(caplog, form, body_parts=echoed)
+        line = await _rejected(caplog, form, body_parts=echoed)
 
         assert "error=invalid_grant" in line
         assert f"client_id={CIMD_CLIENT_ID}" in line
@@ -488,7 +495,7 @@ class TestTokenRejectionLog:
         credentials = base64.b64encode(b"basic-client:basic-password-xyz").decode()
         form = b"grant_type=authorization_code&code=auth-code-0123456789"
 
-        line = await self._rejected(
+        line = await _rejected(
             caplog, form, headers=[(b"authorization", f"Basic {credentials}".encode())])
 
         assert "client_id=basic-client (from Basic)" in line
@@ -497,7 +504,7 @@ class TestTokenRejectionLog:
         assert credentials not in line
 
     async def test_non_json_body_is_not_logged(self, caplog):
-        line = await self._rejected(
+        line = await _rejected(
             caplog, TOKEN_FORM, body_parts=(b"<html>raw upstream page</html>",))
 
         assert "body=unparseable" in line
@@ -508,7 +515,7 @@ class TestTokenRejectionLog:
                           "client_assertion_type": JWT_BEARER,
                           "client_assertion": "not-a-jwt-at-all"}).encode()
 
-        line = await self._rejected(caplog, form)
+        line = await _rejected(caplog, form)
 
         assert "assertion=unreadable" in line
         assert "not-a-jwt-at-all" not in line
